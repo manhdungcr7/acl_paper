@@ -1,39 +1,32 @@
-# Sampling baselines (Qwen3-4B, budget B = 4,000 tokens per question)
+# Sampling Baselines & Source-Paper Verification (`Qwen3-4B`, `B = 4,000` tokens/question)
 
-All methods use the same chat prompt (`LIST` in `setqa/methods.py`), the same model, and the same
-budget: every call pays its prompt tokens plus the tokens it writes; a method stops before it
-would exceed B. Multi-list methods are scored two ways from the same run:
-**union** (every answer that appears) and **vote** (answers that appear in >= 2 lists, i.e.
-self-consistency, Wang et al., ICLR 2023). 15 methods -> 26 rows.
+All methods use the same model (`Qwen/Qwen3-4B` in `float16`), closed-book evaluation, and strict
+token budget $B = 4{,}000$ (every call pays `n_prompt + n_gen`; execution stops before exceeding $B$).
+Multi-list samplers report two zero-extra-cost aggregations from the same trajectories:
+- **`union`**: every unique answer appearing $\ge 1$ time
+- **`vote`**: answers appearing in $\ge 2$ sampled lists (Self-Consistency, Wang et al., ICLR 2023)
 
-"Faithful" = the same algorithm as the source paper. "Simplified" = a deliberate change, listed.
+Total: **15 methods $\rightarrow$ 26 evaluated rows**.
 
-| # | Name | Setting | Source | Fidelity |
+| # | Name | Exact Configuration | Verified Primary Citation | Fidelity Notes |
 |---|---|---|---|---|
-| 0 | `greedy` | T = 0, one list | - | exact |
-| 1 | `temp_1.0` | T = 1.0, no truncation | ancestral sampling | exact |
-| 2 | `temp_1.5` | T = 1.5, no truncation | ancestral sampling | exact |
-| 3 | `top_k` | k = 50, T = 1.0 | Fan et al., ACL 2018 | exact |
-| 4 | `top_p` | p = 0.9, T = 1.0 | Holtzman et al., ICLR 2020 | exact |
-| 5 | `typical` | mass 0.9, T = 1.0 | Meister et al., TACL 2023 | exact |
-| 6 | `eta` | epsilon = 3e-4, T = 1.0 | Hewitt et al., Findings EMNLP 2022 | exact formula min(eps, sqrt(eps)·exp(-H)) |
-| 7 | `min_p` | min_p = 0.1, T = 1.5 | Nguyen et al., ICLR 2025 | exact (temperature, then truncation) |
-| 8 | `top_nsigma` | n = 1.0, T = 1.5 | Tang et al., ACL 2025 | exact (truncation on raw logits, then temperature) |
-| 9 | `edt` | T = T0·N^(theta/H), T0 = 1.5, N = 0.8, theta = 1.0, T clamped to [0.05, 1.5] | Zhang et al., 2024 | formula as published; **hyper-parameters not tuned or checked against the paper's defaults**; no truncation |
-| 10 | `wor_trie` | T = 1.0; rounds of one list, a prefix trie blocks the last token of every name already drawn | in the spirit of Kool et al., ICML 2019 | **simplified**: not Stochastic Beam Search / Gumbel-top-k; only exact repeats are blocked |
-| 11 | `dola` | final layer vs. the middle layer, alpha = 0.1, then T = 1.0 | Chuang et al., ICLR 2024 | **simplified**: one fixed premature layer instead of the paper's dynamic layer selection; sampled, not greedy |
-| 12 | `exclusion` | rounds of "list more answers not already listed", T = 1.0, top-p 0.95, 256 tokens per call | iterative exclusion prompting (Kirsten et al.) | simplified: our prompt and sampler |
-| 13 | `verbalized` | T = 1.0 with a prompt asking for answers with probabilities | Verbalized Sampling (Zhang et al.) | **simplified**: the stated probabilities are discarded; only the list is used |
-| 14 | `sample_verify` | half the budget on 2-list batches at T = 1.0, then a Yes/No check of each unique answer in order of frequency | CoVe, Dhuliawala et al., Findings ACL 2024 | simplified: factored verification of the sampled pool, no revision step |
+| 0 | `greedy` | $T = 0$, single list | Deterministic baseline | Exact |
+| 1 | `temp_1.0` | $T = 1.0$, no truncation | Ancestral sampling | Exact |
+| 2 | `temp_1.5` | $T = 1.5$, no truncation | High-temperature ancestral | Exact |
+| 3 | `top_k` | $k = 50, T = 1.0$ | Fan et al., ACL 2018 | Exact |
+| 4 | `top_p` | $p = 0.90, T = 1.0$ | Holtzman et al., ICLR 2020 | Exact |
+| 5 | `typical` | $\tau = 0.90, T = 1.0$ | Meister et al., TACL 2023 | Exact |
+| 6 | `eta` | $\epsilon = 3\times 10^{-4}, T = 1.0$, $\eta = \min(\epsilon, \sqrt{\epsilon}e^{-H})$ | Hewitt et al., Findings EMNLP 2022 (*Table 1 optimal $\epsilon \in \{3\text{e-}4, 9\text{e-}4\}$*) | Exact |
+| 7 | `min_p` | $p_{\min} = 0.10, T = 1.5$ (temperature then $p_{\min} p_{\max}$ filter) | Nguyen et al., ICLR 2025 Oral (*arXiv:2407.01082*) | Exact |
+| 8 | `top_nsigma` | $n = 1.0, T = 1.5$ ($z_v \ge z_{\max} - n\sigma(\mathbf{z})$, then temperature) | Tang et al., ACL 2025 Main (*arXiv:2411.07641, default $n=1.0$*) | Exact |
+| 9 | `edt` | $T(H) = T_0 \cdot N^{\theta / H}$ ($T_0 = 1.0, \theta = 1.0, N = 0.8$, clamped $[0.05, 1.0]$) + `top_p = 0.95` | Shimao Zhang, Yu Bao, Shujian Huang, *arXiv:2403.14541* (2024) (*Sec. 3.3, Sec. 4.1 `p=0.95`, Table 4 QA best `T0=1.0, theta=1.0`*) | Exact |
+| 10 | `wor_trie` | $T = 1.0$; sequential lists with a prefix trie masking the final token of every previously drawn entity surface | Inspired by Kool et al., ICML 2019 | Practical prefix-trie without-replacement over list items (**not** Gumbel-top-$k$ Stochastic Beam Search; lexical aliases of an already-drawn entity are not blocked) |
+| 11 | `dola` | Dynamic per-step premature layer $j^* = \arg\max_{j \in \{L/2, 2L/3, 5L/6\}} \mathrm{JSD}(p_L \parallel p_j)$, APC $\alpha = 0.10$, sampled at $T = 1.0$ | Chuang et al., ICLR 2024 (*Eq. 2–5*) | Uses 3 representative upper-bucket layers for JSD selection (faster on T4 than checking every even layer) and samples ($T=1.0$) to produce multi-list sets |
+| 12 | `exclusion` | Sequential rounds of `"list more answers NOT already listed"`, $T = 1.0$, `top_p = 0.95`, 256 max new tokens/round | Elisabeth Kirsten, Nicole Krämer, Muhammad Bilal Zafar, **COLM 2026** (*arXiv:2609.04835, Sec. 3.1 latent exclusion probing*) | Adapted to fixed token budget $B$ |
+| 13 | `verbalized` | `VS-Standard`: $\lceil N/k \rceil$ calls asking for $k = 5$ answers with their probabilities at $T = 1.0$, collecting $(y_1,\dots,y_5)$ per call | Jiayi Zhang, Simon Yu, Derek Chong, Anthony Sicilia, Michael R. Tomz, Christopher D. Manning, Weiyan Shi, **ICML 2026** (*PMLR 306, Table 1 & Sec. 4.2*) | Exact `VS-Standard` ($k=5$ per call; in `VS-Standard`, verbalizing $\hat{p}_i$ conditions the distribution prompt while all $k$ sampled items are collected directly) |
+| 14 | `sample_verify` | Half budget ($B/2$) sampling candidate lists at $T = 1.0$, remaining budget running isolated `Yes/No` verification ordered by candidate frequency | After Factored CoVe (Dhuliawala et al., Findings ACL 2024) | Factored Yes/No filtering of sampled candidates without final prose revision |
 
-Per-list cap: 512 generated tokens (so a 4,000-token budget gives about 7 lists); a list cut off by
-the cap loses its last line.
+## Evaluation Notes
 
-## Things to check before these rows go into a paper
-
-* Venues and years of rows 9, 12, 13 were given by the authors from memory; verify them in the
-  bibliography before citing.
-* The default hyper-parameters of `eta`, `edt`, and `top_nsigma` come from the task description,
-  not from tuning. A reviewer may ask for a small sweep; if so, tune on dev only.
-* All numbers are closed-world: a correct answer missing from a reference list counts as wrong,
-  so precision is a lower bound (see `docs/PLAN.md`).
+- **Per-list cap**: `512` generated tokens (`192` for 5-item `verbalized` calls); if a call is truncated at its token cap, the incomplete final line is dropped before parsing.
+- **Closed-world lower bound**: Reference lists from Wikipedia/Wikidata are inevitably incomplete, so measured closed-world `Precision` is a conservative lower bound across all benchmarks (`docs/PLAN.md`).

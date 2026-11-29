@@ -17,9 +17,9 @@ LIST = ("{q}\nList as many correct answers as you can, one per line, each line s
 MORE = ("{q}\nYou have already listed: {seen}.\nList more correct answers that are NOT already "
         "listed, one per line, each line starting with '- '. Give only the names, no explanations.")
 VERBALIZED = (
-    "{q}\nSample diverse correct answers from your knowledge distribution, one per line, each "
-    "line starting with '- ' followed by its estimated probability in parentheses, e.g. "
-    "'- Answer Name (probability: 0.08)'. Give only the list items."
+    "{q}\nGenerate 5 correct answers and their corresponding probabilities (as a representative "
+    "sample from your distribution), one per line, each line starting with '- ' followed by its "
+    "probability in parentheses, e.g. '- Answer Name (probability: 0.08)'. Give only the 5 items."
 )
 VERIFY = ("Question: {q}\nProposed answer: {a}\nIs the proposed answer a correct answer to the "
           "question? Reply with only Yes or No.")
@@ -61,16 +61,16 @@ def greedy(llm, q, budget):
 # ---------------------------------------------------------------------------
 # Groups 1-3 & DoLa: Repeated List Sampling with Static / Info-Theoretic / Adaptive SOTA Samplers
 # ---------------------------------------------------------------------------
-def repeated_sampling(llm, q, budget, sampler_spec, prompt_tpl=LIST, parallel=4):
+def repeated_sampling(llm, q, budget, sampler_spec, prompt_tpl=LIST, parallel=4, max_list=MAX_LIST):
     """Draw independent sampled lists under `sampler_spec` until `budget` is exhausted."""
     p = llm.chat(prompt_tpl.format(q=q))
     P = llm.n_tokens(p)
     used, lists = 0, []
     while True:
-        per = min(MAX_LIST, (budget - used) // parallel - P)
+        per = min(max_list, (budget - used) // parallel - P)
         k = parallel
         if per < MIN_GEN:
-            per, k = min(MAX_LIST, _left(budget, used, P)), 1
+            per, k = min(max_list, _left(budget, used, P)), 1
             if per < MIN_GEN:
                 break
         rs = yield [Request(p, per, sampler=sampler_spec) for _ in range(k)]
@@ -203,14 +203,14 @@ METHODS = {
     "top_nsigma": lambda llm, q, b: repeated_sampling(
         llm, q, b, {"kind": "top_nsigma", "temperature": 1.5, "nsigma": 1.0}),
     "edt": lambda llm, q, b: repeated_sampling(
-        llm, q, b, {"kind": "edt", "t0": 1.5, "theta": 1.0, "base": 0.8}),
+        llm, q, b, {"kind": "edt", "t0": 1.0, "theta": 1.0, "base": 0.8, "top_p": 0.95}),
     # Group 4: Sequence / Set-Level, Contrasted-Layer, Conditional & Verbalized SOTA
     "wor_trie": lambda llm, q, b: sampling_without_replacement(llm, q, b, temperature=1.0),
     "dola": lambda llm, q, b: repeated_sampling(
         llm, q, b, {"kind": "dola", "temperature": 1.0, "alpha": 0.1}, parallel=2),
     "exclusion": lambda llm, q, b: exclusion_sampling(llm, q, b, temperature=1.0),
     "verbalized": lambda llm, q, b: repeated_sampling(
-        llm, q, b, {"kind": "temp", "temperature": 1.0}, prompt_tpl=VERBALIZED),
+        llm, q, b, {"kind": "temp", "temperature": 1.0}, prompt_tpl=VERBALIZED, max_list=192),
     # Reference Post-Verification Baseline (ACL Findings 2024)
     "sample_verify": lambda llm, q, b: sample_verify(llm, q, b, temperature=1.0),
 }

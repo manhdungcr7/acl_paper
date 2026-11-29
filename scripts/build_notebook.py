@@ -18,14 +18,14 @@ def code(s):
 
 CELLS = [
     md("""
-# 01 — Sampling Baselines & Current SOTA (Qwen3-4B, Closed-Book, B = 4,000 Tokens)
+# 01 -- Sampling Baselines & Current SOTA (Qwen3-4B, Closed-Book, B = 4,000 Tokens)
 
 **Kaggle Setup:**
 1. Right sidebar -> **Session options**:
    - **Accelerator**: `GPU T4 x2`
    - **Internet**: `On`
 2. Click **Save Version -> Save & Run All (Commit)** (runs in the background up to 12h even if you close the browser).
-3. **To resume** if a long run ever hits the time limit: attach the previous run's output via *Add Input -> Your Work*, then click *Save & Run All* again — completed `(question, method)` pairs are skipped automatically.
+3. **To resume** if a long run ever hits the time limit: attach the previous run's output via *Add Input -> Your Work*, then click *Save & Run All* again -- completed `(question, method)` pairs are skipped automatically.
 
 **Benchmarks (`data/*.jsonl`):**
 - `QUEST` (100 dev / 300 test, `>= 10` gold answers)
@@ -35,11 +35,11 @@ CELLS = [
 **Evaluated Methods (15 methods -> 26 variants with `union` & `vote`):**
 - *Deterministic*: `greedy`
 - *Static Samplers*: `temp_1.0`, `temp_1.5`, `top_k` (`k=50`), `top_p` (`p=0.9`)
-- *Information-Theoretic*: `typical` (TACL 2023), `eta` (EMNLP Findings 2022)
-- *Adaptive & Logit-Space SOTA*: `min_p` (ICLR 2025 Oral), `top_nsigma` (ACL 2025), `edt` (EDT 2024)
-- *Set-Level / Factuality / Conditional*: `wor_trie` (sequential sampling without replacement by prefix-trie masking; a practical approximation, **not** Stochastic Beam Search), `dola` (static mid-layer variant of DoLa, ICLR 2024), `exclusion` (iterative exclusion prompting), `verbalized` (Verbalized-Sampling prompt; the stated probabilities are discarded), `sample_verify` (sample, then Yes/No check as in CoVe, ACL Findings 2024)
+- *Information-Theoretic*: `typical` (TACL 2023), `eta` (`eps=3e-4`, Findings EMNLP 2022)
+- *Adaptive & Logit-Space SOTA*: `min_p` (ICLR 2025 Oral), `top_nsigma` (`n=1.0`, ACL 2025), `edt` (`T0=1.0, theta=1.0, N=0.8, p=0.95`, Zhang et al. 2024)
+- *Set-Level / Factuality / Conditional*: `wor_trie` (sequential prefix-trie without-replacement), `dola` (dynamic JSD premature-layer DoLa, ICLR 2024), `exclusion` (iterative exclusion, COLM 2026), `verbalized` (`VS-Standard` k=5, ICML 2026), `sample_verify` (CoVe Yes/No filtering, Findings ACL 2024)
 
-Exact hyper-parameters and how each method differs from its source paper: `docs/BASELINES.md`.
+Exact hyperparameters, primary citations, and fidelity notes: `docs/BASELINES.md`.
 """),
     code("""
 # ---- Experiment Configuration ----

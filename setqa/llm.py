@@ -102,7 +102,12 @@ class LLM:
         lm_head = self.model.get_output_embeddings()
         if layers is None or norm_mod is None or lm_head is None:
             raise RuntimeError(f"DoLa layer hook unsupported for architecture {type(self.model)}")
-        return layers[len(layers) // 2], norm_mod, lm_head
+        n_l = len(layers)
+        # Candidate premature layers in upper half (Chuang et al., ICLR 2024 dynamic JSD bucket)
+        cand_idx = sorted({max(0, n_l // 2), max(0, (2 * n_l) // 3), max(0, (5 * n_l) // 6)} - {n_l - 1})
+        if not cand_idx:
+            cand_idx = [max(0, n_l // 2)]
+        return [layers[i] for i in cand_idx], norm_mod, lm_head
 
     def _run(self, reqs):
         enc = self.tok([r.prompt for r in reqs], return_tensors="pt", padding=True,
@@ -113,21 +118,24 @@ class LLM:
         kw = dict(max_new_tokens=max(r.max_new for r in reqs), pad_token_id=self.tok.pad_token_id,
                   eos_token_id=sorted(self.eos))
 
-        hook_handle = None
+        hook_handles = []
         try:
             if kind == "greedy":
                 kw.update(do_sample=False, temperature=None, top_p=None, top_k=None)
             else:
                 dola_proc = None
                 if kind == "dola":
-                    mid_layer, norm_mod, lm_head = self._dola_modules()
-                    state = {}
+                    cand_layers, norm_mod, lm_head = self._dola_modules()
+                    state = {"hs": [None] * len(cand_layers)}
 
-                    def _capture_premature(_mod, _inp, output):
-                        hs = output[0] if isinstance(output, tuple) else output
-                        state["h"] = hs[:, -1, :].detach()
+                    for slot, lyr in enumerate(cand_layers):
+                        def _make_hook(idx):
+                            def _capture(_mod, _inp, output):
+                                hs = output[0] if isinstance(output, tuple) else output
+                                state["hs"][idx] = hs[:, -1, :].detach()
+                            return _capture
 
-                    hook_handle = mid_layer.register_forward_hook(_capture_premature)
+                        hook_handles.append(lyr.register_forward_hook(_make_hook(slot)))
                     dola_proc = DoLaProcessor(state, norm_mod, lm_head, alpha=spec.get("alpha", 0.1))
 
                 wor_proc = None
@@ -141,8 +149,8 @@ class LLM:
 
             gen = self.model.generate(**enc, **kw)[:, init_len:].tolist()
         finally:
-            if hook_handle is not None:
-                hook_handle.remove()
+            for h in hook_handles:
+                h.remove()
 
         res = []
         for r, row, mask in zip(reqs, gen, enc["attention_mask"].tolist()):

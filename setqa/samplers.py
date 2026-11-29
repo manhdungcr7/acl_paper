@@ -214,8 +214,9 @@ def build_wor_trie(tok, seen_answers: list) -> dict:
 
 
 class DoLaProcessor(LogitsProcessor):
-    """Chuang et al. (ICLR 2024): contrast final-layer log-probs with premature-layer log-probs
-    subject to the Adaptive Plausibility Constraint alpha."""
+    """Chuang et al. (ICLR 2024, Eq. 2-5): dynamically select per-row premature layer j* from
+    candidate upper-bucket layers maximizing Jensen-Shannon divergence JSD(p_N || p_j), then
+    contrast log p_N - log p_{j*} subject to the Adaptive Plausibility Constraint alpha."""
 
     def __init__(self, state: dict, norm_mod, lm_head, alpha: float = 0.1):
         self.state = state
@@ -224,14 +225,31 @@ class DoLaProcessor(LogitsProcessor):
         self.log_alpha = math.log(float(alpha))
 
     def __call__(self, input_ids, scores):
-        h_pre = self.state.get("h")
-        if h_pre is None:
+        hs_list = self.state.get("hs")
+        if not hs_list:
             return scores
-        logits_pre = self.lm_head(self.norm(h_pre)).float()
         lp_final = F.log_softmax(scores.float(), dim=-1)
-        lp_pre = F.log_softmax(logits_pre, dim=-1)
+        p_final = lp_final.exp()
+
+        best_jsd = None
+        best_lp_pre = None
+        for h_j in hs_list:
+            lp_j = F.log_softmax(self.lm_head(self.norm(h_j)).float(), dim=-1)
+            p_j = lp_j.exp()
+            m = 0.5 * (p_final + p_j).clamp(min=1e-12)
+            lm = m.log()
+            kl_f = (p_final * (lp_final.masked_fill(~torch.isfinite(lp_final), 0.0) - lm)).sum(dim=-1)
+            kl_j = (p_j * (lp_j.masked_fill(~torch.isfinite(lp_j), 0.0) - lm)).sum(dim=-1)
+            jsd = 0.5 * (kl_f + kl_j)   # [B]
+            if best_jsd is None:
+                best_jsd, best_lp_pre = jsd, lp_j
+            else:
+                pick = (jsd > best_jsd).unsqueeze(-1)
+                best_jsd = torch.maximum(best_jsd, jsd)
+                best_lp_pre = torch.where(pick, lp_j, best_lp_pre)
+
         thr = lp_final.max(dim=-1, keepdim=True).values + self.log_alpha
-        contrasted = lp_final - lp_pre
+        contrasted = lp_final - best_lp_pre
         return _safe_mask(contrasted, lp_final < thr).to(scores.dtype)
 
 
@@ -252,8 +270,11 @@ def build_processor_list(spec: dict, dola_bundle=None, wor_bundle=None) -> Logit
         procs.append(TopNSigmaProcessor(spec.get("nsigma", 1.0)))
         procs.append(TemperatureProcessor(temp))
     elif kind == "edt":
-        procs.append(EDTProcessor(t0=spec.get("t0", 1.5), theta=spec.get("theta", 1.0),
+        # Zhang et al. (2024, Sec. 3.3 & 4.1): dynamic entropy temperature followed by Top-p=0.95
+        procs.append(EDTProcessor(t0=spec.get("t0", 1.0), theta=spec.get("theta", 1.0),
                                   base=spec.get("base", 0.8)))
+        if spec.get("top_p", 0.95) < 1.0:
+            procs.append(TopPProcessor(spec.get("top_p", 0.95)))
     else:
         procs.append(TemperatureProcessor(temp))
         if kind == "top_k":
