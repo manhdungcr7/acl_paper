@@ -45,67 +45,74 @@ How Popularity Hides Correct Answers in LLM Enumeration}
 
 % =============================================================================
 \begin{abstract}
-Ask an LLM \emph{``Who are some politicians born in Boston?''} and it lists a
-few famous names. Ask it about a lesser-known Boston-born politician
-directly, and it will often confirm that the person qualifies. Where do the
-missing answers go? We show that they are lost when the model
-\emph{generates}, not when it \emph{judges}. Generation multiplies the
-model's belief that an answer is correct by how readily answers of that type
-are said. A famous \emph{wrong} answer can therefore outrank an obscure
-\emph{correct} one, a failure we call \emph{popularity inversion}. We derive
-when inversion occurs and show that it grows with the sharpness of habit,
-which predicts that post-training increases it even when the model's beliefs
-stay the same. We trace this effect across the public base, SFT, DPO and RL
-checkpoints of one model family. Dividing generation probabilities by those
-of a broader question of the same type (\emph{``Name some politicians''})
-removes the inversion. \method{}, a training-free enumeration procedure,
-proposes answers under this corrected score and keeps only those that the
-same model judges correct one at a time. \todo{Headline numbers: inversion
-rate per training stage; tail AUPRC of \method{} vs.\ compute-matched
-baselines.}
+When a factual question has many correct answers, LLMs tend to return a few
+well-known ones. Previous studies also report that models can recognize
+members of a set that they fail to list. We ask where the missing answers
+are lost. Our hypothesis is that they are lost at \emph{generation}. When a
+model chooses the next answer, the probability it assigns mixes its belief
+that the answer is correct with how readily answers like it are produced, so
+a well-known wrong answer can outrank an obscure correct one. We call this a
+\emph{popularity inversion} and derive when it occurs. We also derive that
+it can only become more frequent as the model applies this readiness more
+sharply, which yields a testable prediction about post-training. We test
+these predictions on known answers to constrained list questions built from
+Wikidata and QUEST, and along the public base, SFT, DPO and RL checkpoints of
+OLMo-2. Finally, we evaluate \method{}, a training-free enumeration
+procedure. Before proposing answers, it divides out readiness using a broader
+question of the same type, and it keeps only the answers that the same model
+judges correct one at a time. \todo{One sentence per research question,
+stating its answer.}
 \end{abstract}
 
 % =============================================================================
 \section{Introduction}
 \label{sec:intro}
 
-Some factual questions have a single answer. Others have many:
-\emph{``Who are some politicians born in Boston?''}, \emph{``Name physicists
-who worked on nuclear fission''}. For such questions, a good answer is both
-correct and \emph{complete}, and current LLMs are rarely complete. On list
-questions drawn from Wikidata, prompted models return fewer than one correct
-item per question on average, although each question has hundreds of valid
-answers \citep{dhuliawala2024cove}. On ListQA, the best model in standard
-inference stays below 37\% F1 \citep{kulkarni2026listqa}. When asked
-open-endedly about a famous physicist, frontier models together name about
-6\% of the physicists listed on Wikipedia \citep{kirsten2026epistemic}.
-Popular answers grow louder while the rest disappear, a form of knowledge
-homogenization \citep{wright2025epistemic}.
+Some factual questions have one answer (\emph{``Where was Marie Curie
+born?''}). Many have a whole set (\emph{``Who are some politicians born in
+Boston?''}). A useful answer to the second kind must be correct, and it must
+also be reasonably \emph{complete}. Recent evaluations suggest that LLMs are
+far from complete on such questions. On list questions built from Wikidata,
+\citet{dhuliawala2024cove} found that prompted models returned, on average,
+less than one correct item per question, although each question had hundreds
+of valid answers. Studying open-ended requests, \citet{kirsten2026epistemic}
+found that models kept returning a small canonical subset, for instance
+Einstein when asked about a famous physicist. These are measurements in
+particular settings and with particular models. Still, they point in the same
+direction: the answers that get said are the familiar ones, a pattern
+discussed as knowledge homogenization \citep{wright2025epistemic}.
 
-\paragraph{The model knows more than it lists.} Models judge whether a
-candidate belongs to a set far better than they enumerate the set, and the
-gap does not close with scale \citep{chen2026judging}. Models also encode
-most facts they are tested on but fail to recall many of them, especially
-rare ones \citep{calderon2026emptyshelves}. The natural remedy is to let the
-model judge: generate many candidates and keep those it confirms. This helps
-less than expected. Verification doubles the precision of list answers, but
-the number of correct items falls from 0.59 to 0.38 per question
-\citep{dhuliawala2024cove}. Even when verification ranks candidates far
-better than likelihood does, final accuracy rises by only a few points
-\citep{li2026knowing}.
+\paragraph{Unknown, or known but not said?} Two lines of work suggest that
+much of what is missing is known. On sets whose membership is fully
+specified, \citet{chen2026judging} find that models classify candidates far
+more accurately than they enumerate the set. For single facts,
+\citet{calderon2026emptyshelves} argue that recall rather than storage is now
+the main bottleneck, especially for rare facts. Neither study asks what
+happens to the \emph{rare} members of a \emph{factual} set, and this is our
+first question. If models recognize answers that they do not list, the
+obvious fix is to let them judge their own candidates. Reports on this fix
+are mixed. Verification removes wrong list items, but in the experiments of
+\citet{dhuliawala2024cove} it also removed correct ones. On single-answer
+questions, better ranking of candidates has translated into only small gains
+in final accuracy \citep{li2026knowing}. A simple fact accounts for part of
+this: a filter can keep only what was generated.
 
-\paragraph{Where the answers go.} A filter can keep only what was generated.
-We argue that rare correct answers are lost \emph{before} any filter sees
-them. A model's probability of generating an answer reflects both whether
-the answer is correct and how readily answers like it are said
-\citep{holtzman2021surface,rodriguez2026flora}. The second factor follows
-pretraining frequency \citep{kandpal2023longtail}, and post-training is
-argued to sharpen it toward typical outputs \citep{zhang2026verbalized}.
-Because the two factors are multiplied, a famous politician \emph{not} born
-in Boston can receive more probability than an obscure one who was. We call
-this a \textbf{popularity inversion}. A validator does not suffer from it,
-because it judges each candidate on its own rather than letting candidates
-compete for one probability mass.
+\paragraph{A hypothesis about where the answers go.} We hypothesize that rare
+correct answers are lost \emph{before} any filter sees them. Our reasoning
+starts from an argument made about generator--validator consistency
+\citep{rodriguez2026flora}, and from the older observation that equally good
+answers compete through their surface form \citep{holtzman2021surface}. The
+probability that a model assigns to an answer is not only a statement about
+correctness. It also reflects how readily that answer is produced at all.
+Readiness plausibly follows how often a name occurs in pretraining data
+\citep{kandpal2023longtail}. It has also been argued that preference tuning
+pushes outputs further toward typical ones \citep{zhang2026verbalized}. If
+the two influences combine multiplicatively, a famous politician who was
+\emph{not} born in Boston can be a more probable next list item than an
+obscure one who was. We call this a \textbf{popularity inversion}. Judging a
+single named candidate is a different task, because the model is no longer
+choosing among all names at once. We therefore expect readiness to matter
+less there. Whether it actually does is an empirical question.
 
 \paragraph{This paper.} We study constrained one-to-many questions, which
 ask for entities of a type that satisfy a condition. We ask four questions,
@@ -138,25 +145,32 @@ each answered by one measurement.
 \section{Background}
 \label{sec:background}
 
-\paragraph{How models list answers.} When a model answers a one-to-many
-question, middle layers first \emph{promote} many candidates, and later
-layers \emph{suppress} those already given \citep{yan2025promote}. Earlier
-answers act as cues for later ones. Because that analysis covers only
-answers that were listed correctly, it leaves open why some correct answers
-are never listed at all.
+\paragraph{How models list answers.} \citet{yan2025promote} traced how two
+7--8B models produce lists of answers. In their analysis, middle layers raise
+many candidate answers at once, later layers suppress the ones already
+given, and earlier answers help recall later ones. They studied cases in
+which the listed answers were correct. Their account therefore does not
+explain why some correct answers are never listed, which is the case we
+study.
 
-\paragraph{Why existing remedies leave the gap open.} Diversity prompting has
-been evaluated only where every answer is common knowledge
-\citep{zhang2026verbalized}. Repeated exclusion prompting often repeats
-excluded answers and adds invalid ones \citep{kirsten2026epistemic}.
-Verification removes wrong answers but cannot add missing ones
-\citep{dhuliawala2024cove,li2026knowing}. Dividing a model's probability by
-its probability under a less informative context is a familiar operation
-\citep{holtzman2021surface,shi2024cad,zhang2025overshadowing,rodriguez2026flora}.
-We do not claim the operation. We claim the diagnosis of \emph{which}
-influence hides correct answers, the evidence that post-training amplifies
-it, and a type-level reference used only to propose candidates
-(\S\ref{sec:related}).
+\paragraph{What existing remedies leave open.}
+\begin{itemize}
+  \item \emph{Diversity prompting.} Prompting for a distribution of answers
+  raises the variety of outputs \citep{zhang2026verbalized}. However, its
+  list evaluation used questions whose answers are all common knowledge,
+  where variety and correctness do not conflict.
+  \item \emph{Asking repeatedly.} Asking again and again for new answers
+  recovers more of them \citep{kirsten2026epistemic}. In those experiments,
+  however, models also repeated earlier answers, and some produced many
+  invalid ones.
+  \item \emph{Verification.} Verification can remove wrong answers but
+  cannot add missing ones \citep{dhuliawala2024cove,li2026knowing}.
+\end{itemize}
+Dividing a model's probability by its probability under a less informative
+context is a familiar operation (\S\ref{sec:related}). What we add is a
+specific diagnosis of the influence that hides correct answers, a test of
+whether post-training strengthens it, and a reference chosen by answer type
+that is used only to propose candidates.
 
 % =============================================================================
 \section{Analysis: Popularity Inversion}
@@ -182,8 +196,10 @@ by two factors:
 The validity $v(y\mid q)\in[0,1]$ is the model's belief that $y$ satisfies
 the condition in $q$. The habit $\pi(y\mid c)$ is how readily $y$ is produced
 as an answer of type $c$, regardless of that condition. The exponent $\alpha$
-measures how sharply habit is applied. This is the rational-agent view of
-\citet{rodriguez2026flora}, written as a product.
+measures how sharply habit is applied. This decomposition is our own
+simplification, inspired by the rational-agent argument of
+\citet{rodriguez2026flora}. It is a modeling assumption whose consequences we
+test in E2, not a claim about how models work internally.
 
 \subsection{When does a wrong answer win?}
 
@@ -212,9 +228,11 @@ three consequences, each of which E2 tests.
   ability to separate correct from wrong answers unchanged, the change is in
   $\alpha$, not in $\Delta_v$.
 \end{enumerate}
-Post-training is argued to sharpen outputs toward typical ones
-\citep{zhang2026verbalized}. If it does so here, inversion should rise at the
-preference-tuning stages, with beliefs held roughly fixed.
+\citet{zhang2026verbalized} argue, from preference data and creative
+generation, that preference tuning sharpens outputs toward typical ones. If
+the same happens in factual lists, inversion should rise at the
+preference-tuning stages while beliefs stay roughly fixed. E2 checks whether
+it does.
 
 \subsection{Removing the habit}
 
@@ -242,8 +260,9 @@ correct answers, they still rank higher, and they should. The claim is
 narrower and testable: a correct answer should no longer rank below a
 \emph{wrong} one because of habit.
 
-\paragraph{The inverted request.} \citet{rodriguez2026flora} estimate the
-frequency term with a request for an \emph{incorrect} answer, $q^{-}$. If a
+\paragraph{The inverted request.} \citet{rodriguez2026flora} measure how
+often an answer is said by asking the model for an \emph{incorrect} answer,
+$q^{-}$. If a
 model followed such a request perfectly,
 $\pT(y\mid q^{-})\propto\pi^{\alpha}(1-v)$, and the corrected score
 $\log\frac{v}{1-v}$ would rank answers exactly as the broader question does.
@@ -252,10 +271,12 @@ wrong answer'' literally. E2 measures which of them estimates habit better.
 
 \paragraph{Judging one answer at a time.} The validator $V(y\mid q)$ is the
 probability of ``Yes'' to ``Is $y$ a correct answer to $q$?'', with each
-candidate in its own prompt. In generation, answers compete for one
-probability mass, so habit enters every comparison. In judgment, each answer
-competes only against ``No''. E1 measures whether the validator is itself
-biased toward familiar answers \citep{li2026knowing}.
+candidate in its own prompt. Our reasoning is as follows. In generation, all
+answers compete for one probability mass, so habit enters every comparison.
+In judgment, a candidate competes only against ``No'', so habit should matter
+less. We do not assume this. Validators have been found to use familiarity
+as well \citep{li2026knowing}, and E1 and E2 measure how much habit affects
+our validator.
 
 % =============================================================================
 \section{\method{}: Enumeration without Inversion}
@@ -432,8 +453,10 @@ questions.
 
 \paragraph{Popularity and matching.} The popularity of an answer is the
 number of Wikipedia language editions with an article on it (its Wikidata
-sitelinks), a standard measure of exposure
-\citep{mallen2023trust,li2026knowing}. Bins are quintiles of log
+sitelinks). Prior work has measured popularity through Wikipedia page views
+\citep{mallen2023trust} and through sitelink counts together with page views
+\citep{li2026knowing}. We use sitelinks because they are defined in the same
+way for every entity and do not depend on a time window. Bins are quintiles of log
 popularity over all correct answers of a dataset; the bottom quintile is the
 \emph{tail}. A generated answer is matched to a correct one through its
 Wikidata label and aliases (Wikidata) or its Wikipedia title (QUEST), after
@@ -563,8 +586,10 @@ method reaches that precision.
   temperature flattens habit and validity together while correction
   flattens only habit. We also compare Verbalized Sampling
   \citep{zhang2026verbalized}, repeated exclusion
-  \citep{kirsten2026epistemic}, and Qwen3 thinking mode, since reasoning aids
-  recall \citep{gekhman2026thinking}.
+  \citep{kirsten2026epistemic}, and Qwen3 thinking mode. Thinking is
+  included because reasoning has been reported to improve the recall of
+  single facts \citep{gekhman2026thinking}; whether it also recovers rare
+  members of a set is part of what this comparison shows.
   \item \emph{Compute matching.} The unit of cost is the \emph{token
   evaluation}: one token processed by the model, whether in a prompt or in
   generation, counted per sequence. This counting puts batched and
@@ -683,70 +708,70 @@ familiarity, aliases.}
 \section{Related Work}
 \label{sec:related}
 
-\paragraph{Rare knowledge.} Factual accuracy tracks pretraining frequency
-\citep{kandpal2023longtail} and popularity \citep{mallen2023trust}, and
-dominant knowledge overshadows rare knowledge \citep{zhang2025overshadowing}.
-Much of what models miss is stored but not recalled
+\paragraph{Rare knowledge.} Accuracy on factual questions has been found to
+fall with how rarely a fact appears in pretraining data
+\citep{kandpal2023longtail}, and with how popular its subject is
+\citep{mallen2023trust}. \citet{zhang2025overshadowing} argue that popular
+knowledge can overshadow related rare knowledge. Several studies suggest that
+much of what models get wrong is stored but not retrieved
 \citep{allenzhu2024physics31,calderon2026emptyshelves,gekhman2025insideout}.
-Reasoning \citep{gekhman2026thinking} and reinforcement learning
-\citep{yang2026rlunlocks} improve recall. These studies concern
-single-answer questions. We study questions whose answers form a set, where
-popularity decides \emph{which} correct answers are given.
+They also suggest that reasoning \citep{gekhman2026thinking} or reinforcement
+learning \citep{yang2026rlunlocks} can improve retrieval. All of this work
+concerns questions with a single answer. In lists, a further question
+arises: \emph{which} of many correct answers get said.
 
-\paragraph{Enumeration and diversity.} One-to-many recall follows a
-promote-then-suppress mechanism \citep{yan2025promote}. List benchmarks
-include QUEST \citep{malaviya2023quest}, QAMPARI \citep{amouyal2023qampari}
-and ListQA \citep{kulkarni2026listqa}, and calibration on questions with many
-correct answers is poor \citep{wang2026mace}. LLMs are epistemically narrow
-\citep{kirsten2026epistemic,wright2025epistemic}. Asking repeatedly for new
-answers recovers more, but in 22\% of rounds nothing new is added, mostly
-because of repetition, and one model produced 71\% invalid names
-\citep{kirsten2026epistemic}. Preference data with a typicality bias induces
-mode collapse. Verbalized Sampling counters it, raising answer coverage from
-0.10 to about 0.7 on questions such as ``Name a US state'', whose answers are
-all common knowledge \citep{zhang2026verbalized}. We locate a
-specific consequence of this sharpening, popularity inversion, and trace it
-across training stages.
+\paragraph{Enumeration and diversity.} Lists of answers have been studied
+mechanistically \citep{yan2025promote} and through benchmarks such as QUEST
+\citep{malaviya2023quest}, QAMPARI \citep{amouyal2023qampari} and ListQA
+\citep{kulkarni2026listqa}. Confidence estimation is also known to be harder
+when several answers are correct \citep{wang2026mace}. Studies of output
+diversity report that models concentrate on canonical answers
+\citep{kirsten2026epistemic,wright2025epistemic}.
+\citet{zhang2026verbalized} trace part of this to a preference for typical
+text in human preference data. Our question is narrower: whether this
+concentration makes a familiar \emph{wrong} answer outrank an obscure
+\emph{correct} one, and whether post-training makes that more frequent.
 
-\paragraph{Generators, validators and selection.} Generator and validator
-modes disagree \citep{li2024gvconsistency,rodriguez2025rankalign}, and models
-judge membership better than they enumerate \citep{chen2026judging}. FLORA
-trains toward frequency-corrected consistency \citep{rodriguez2026flora}.
-Several methods act on pools that have already been generated: verification
+\paragraph{Generators, validators and selection.} A model used as a
+generator and the same model used as a validator often disagree
+\citep{li2024gvconsistency,rodriguez2025rankalign}. \citet{rodriguez2026flora}
+argue that part of this disagreement reflects how often answers are said, and
+they train models to correct for it. Verification
 \citep{kadavath2022know,dhuliawala2024cove,li2026knowing}, agreement-based
-selection \citep{wang2023selfconsistency,taubenfeld2025cisc}, and resampling
-\citep{brown2024monkeys,stroebl2026limits}. Part of the coverage gain from
-resampling comes from guessing popular answers
-\citep{yona2025keepguessing}.
+selection \citep{wang2023selfconsistency,taubenfeld2025cisc} and resampling
+\citep{brown2024monkeys,stroebl2026limits} all choose among answers that have
+already been generated. \citet{yona2025keepguessing} point out that resampling
+can look effective partly because it eventually guesses popular answers.
 
 \paragraph{Contrastive scoring.} Several methods divide one distribution by
-another:
+another to remove an unwanted influence:
 \begin{itemize}
-  \item domain-conditional PMI scores answers against a generic premise
+  \item domain-conditional PMI uses a generic premise
   \citep{holtzman2021surface};
-  \item contrastive decoding contrasts a large and a small model
-  \citep{li2023contrastive};
-  \item context-aware decoding contrasts outputs with and without a document
+  \item contrastive decoding uses a smaller model \citep{li2023contrastive};
+  \item context-aware decoding uses the same prompt without a document
   \citep{shi2024cad};
-  \item coherence boosting contrasts full and truncated contexts
+  \item coherence boosting uses a truncated context
   \citep{malkin2022coherence};
-  \item CoDA subtracts the prior of dominant knowledge
+  \item CoDA uses the context that carries dominant knowledge
   \citep{zhang2025overshadowing}.
-\end{itemize} \method{}
-applies this operation to the specific failure we identify, with a
-type-level reference. In \method{}, the corrected score only proposes, and
-the model's judgment decides.
+\end{itemize}
+\method{} uses the same operation for a different purpose. Its reference is
+a broader question of the same answer type, and the corrected score only
+proposes candidates; the model's own judgment decides which ones to keep.
 
 % =============================================================================
 \section{Conclusion}
 
-When a question has many answers, LLMs omit rare correct answers that they
-would confirm if asked. The loss happens at generation, where belief in
-correctness is multiplied by habit. As a result, a famous wrong answer can
-outrank an obscure correct one, and this becomes more frequent as habit
-sharpens during post-training. Dividing by a broader question of the same
-type removes the inversion. Letting the model judge each proposal on its own
-then turns the recovered candidates into answers.
+We asked where the rare correct answers of one-to-many questions are lost,
+whether a popularity inversion is responsible, whether post-training makes it
+more frequent, and whether removing it when proposing candidates recovers
+them. \todo{State the answer to each question from Section~\ref{sec:results}.}
+Whatever these answers turn out to be, the analysis of
+Section~\ref{sec:theory} separates two things that a single generation
+probability mixes: what a model believes about an answer, and how readily
+it says it. Keeping them apart is necessary to tell a model that does not
+know an answer from one that knows it but does not say it.
 
 % =============================================================================
 \section*{Limitations}
