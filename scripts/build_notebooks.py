@@ -18,6 +18,11 @@ subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", f"{REPO}/req
 os.chdir(REPO); sys.path.insert(0, REPO)
 os.environ["HF_HOME"] = "/tmp/hf"             # model weights: large scratch disk, not saved
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
+try:   # Llama-3.1-8B base is gated: add a Kaggle secret HF_TOKEN from an account with access
+    from kaggle_secrets import UserSecretsClient
+    os.environ["HF_TOKEN"] = UserSecretsClient().get_secret("HF_TOKEN")
+except Exception:
+    pass
 RESULTS = "/kaggle/working/results"; os.makedirs(RESULTS, exist_ok=True)
 # Resume: copy result files from any attached Kaggle dataset (outputs of earlier sessions).
 for f in glob.glob("/kaggle/input/**/*.jsonl", recursive=True) + glob.glob("/kaggle/input/**/hparams_*.json", recursive=True):
@@ -90,14 +95,21 @@ so stages are not confounded with chat formatting (Section 5 of the paper). `cha
 models used for enumeration with their own chat template; they provide E1's judgments and the
 E3 hyper-parameters (lambda*, beta, length normalisation).
 
-Expected time on T4 x2: about 20-40 minutes per job. Split `JOBS` over sessions if needed.
+Expected time on T4 x2: about 20-40 minutes per job (16 jobs). Split `JOBS` over sessions;
+finished jobs are skipped.
 
 """ + SAVE_NOTE),
         code(SETUP), code(HELPERS), code(SMOKE),
         code(r'''JOBS = [
+    # RQ3 chain 1, plain template for every stage (base included)
     ("olmo2-base", "plain"), ("olmo2-sft", "plain"), ("olmo2-dpo", "plain"), ("olmo2-instruct", "plain"),
-    ("qwen3-8b-base", "plain"), ("qwen3-8b", "plain"),
-    ("qwen3-8b", "chat"), ("olmo2-instruct", "chat"),
+    # RQ3 chain 1, post-trained stages under their own chat template (no format shift)
+    ("olmo2-sft", "chat"), ("olmo2-dpo", "chat"), ("olmo2-instruct", "chat"),
+    # RQ3 chain 2: Llama-3.1-8B base -> Tulu 3 SFT -> DPO -> RL (base is gated, needs HF_TOKEN)
+    ("llama31-8b-base", "plain"), ("tulu3-sft", "plain"), ("tulu3-dpo", "plain"), ("tulu3-rl", "plain"),
+    ("tulu3-sft", "chat"), ("tulu3-dpo", "chat"), ("tulu3-rl", "chat"),
+    # second family, base vs. post-trained; Qwen3-8B chat also gives E1 judgments and E3 hparams
+    ("qwen3-8b-base", "plain"), ("qwen3-8b", "plain"), ("qwen3-8b", "chat"),
     # ("qwen3-32b", "chat"),   # later, on an A100, for the larger-model run
 ]
 ITEMS = load_items(("wikidata", "quest"))        # 60 Wikidata + 100 QUEST dev + 400 QUEST test
@@ -168,19 +180,28 @@ the next session. Which research question each output answers: `docs/RESEARCH_QU
         code(SETUP), code(HELPERS), code(SMOKE),
         code(r'''MODEL = "qwen3-8b"                 # "qwen3-8b" | "olmo2-instruct" | later on A100: "qwen3-32b"
 MAIN_ITEMS = load_items(("wikidata",)) + load_items(("quest",), splits=("test",), limit=150, seed=2)
-ABLATION_ITEMS = load_items(("wikidata",)) + load_items(("quest",), splits=("test",), limit=50, seed=2)
-RUN_ABLATIONS = MODEL == "qwen3-8b"
-BASELINES = ["sample_t1", "sample_t15", "verbalized", "exclusion"] + (["thinking"] if MODEL.startswith("qwen3") else [])
+RUN_ABLATIONS = MODEL == "qwen3-8b"      # every ablation runs on the full E3 set (same questions)
+BASELINES = (["sample_t1", "sample_t15", "verbalized", "exclusion", "tail_prompt", "alphabet"]
+             + (["thinking"] if MODEL.startswith("qwen3") else []))
+if MODEL == "qwen3-32b":
+    # at scale only the decisive comparisons: thinking and the two strongest Qwen3-8B baselines
+    # (rule fixed in advance: highest tail recall at tail precision 0.7)
+    import glob
+    from vip.analysis import e3_table, audit_methods, load_items as items_by_id
+    p8 = sorted(glob.glob(f"{RESULTS}/e3_*_qwen3-8b.jsonl"))
+    best = audit_methods(e3_table(p8, items_by_id()))[2:] if p8 else ["exclusion", "tail_prompt"]
+    BASELINES = sorted(set(best) | {"thinking"})
+    print("baselines at 32B:", BASELINES)
 
 hp_path = f"{RESULTS}/hparams_{MODEL}.json"
-HP = {"width": 16, "m": 4, "tau_loop": 0.5, "patience": 2, "rounds": 30, "max_len": 12}
+HP = {"width": 16, "m": 4, "patience": 3, "rounds": 30, "max_len": 12, "length_norm": False}
 if os.path.exists(hp_path):
     sel = json.load(open(hp_path))
-    HP.update(lam=sel["lam"], beta=sel["beta"], length_norm=sel["length_norm"])
+    HP.update(lam=sel["lam"], beta=sel["beta"], tau_loop=sel["tau_loop"])
 else:
-    print("WARNING: hparams file not found - using lambda=1, beta=1e-4 (run notebook 01 first)")
-    HP.update(lam=1.0, beta=1e-4, length_norm=False)
-print(HP); print(len(MAIN_ITEMS), "main questions,", len(ABLATION_ITEMS), "ablation questions")'''),
+    print("WARNING: hparams file not found - using lambda=1, beta=1e-4, tau_loop=0.5 (run notebook 01 first)")
+    HP.update(lam=1.0, beta=1e-4, tau_loop=0.5)
+print(HP); print(len(MAIN_ITEMS), "questions")'''),
         code(r'''from vip.runners import run_vip_variant, run_baselines, VARIANTS
 model, tok = load_model(MODEL)
 vip_path = f"{RESULTS}/e3_vip_{MODEL}.jsonl"
@@ -188,7 +209,10 @@ run_vip_variant(model, tok, MODEL, MAIN_ITEMS, vip_path, "vip", HP, deadline=DEA
         code(r'''if RUN_ABLATIONS:
     for v in [k for k in VARIANTS if k != "vip"]:
         if time.time() > DEADLINE: break
-        run_vip_variant(model, tok, MODEL, ABLATION_ITEMS, f"{RESULTS}/e3_{v}_{MODEL}.jsonl", v, HP, deadline=DEADLINE)'''),
+        run_vip_variant(model, tok, MODEL, MAIN_ITEMS, f"{RESULTS}/e3_{v}_{MODEL}.jsonl", v, HP, deadline=DEADLINE)
+else:
+    # every model gets the lambda = 0 control, which isolates the correction
+    run_vip_variant(model, tok, MODEL, MAIN_ITEMS, f"{RESULTS}/e3_vip_lam0_{MODEL}.jsonl", "vip_lam0", HP, deadline=DEADLINE)'''),
         code(r'''# Baselines need VIP's per-question budget, so they only run on questions VIP has finished.
 from vip.common import done_keys
 vip_done = done_keys(vip_path)
@@ -212,28 +236,54 @@ Writes `/kaggle/working/results/paper/`:
         code(SETUP),
         code(r'''import numpy as np, glob, csv
 import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
-from vip.analysis import load_items, e1_table, e2_summary, e3_table, cost_table, audit_sample
+from vip.analysis import (load_items, e1_table, e2_summary, e2_base_contrast, e2_pair_counts,
+                          e3_table, cost_table, audit_sample)
 items = load_items()
 PAPER = f"{RESULTS}/paper"; os.makedirs(PAPER, exist_ok=True)
 numbers = {}'''),
         code(r'''# ---- E1 (Table 1)
 p_s, p_l = f"{RESULTS}/e2_qwen3-8b_chat.jsonl", f"{RESULTS}/e1_lists_qwen3-8b.jsonl"
 if os.path.exists(p_s) and os.path.exists(p_l):
-    e1 = e1_table(p_s, p_l, items); numbers["E1"] = e1
+    e1 = {ds: e1_table(p_s, p_l, items, dataset=ds) for ds in ("wikidata", "quest")}; numbers["E1"] = e1
     with open(f"{PAPER}/table_e1.tex", "w") as f:
-        for g in ("Top", "Middle", "Tail"):
-            d = e1.get(g, {})
-            f.write(f"{g} & {d.get('accepted', float('nan')):.2f} & {d.get('generated', float('nan')):.2f} & "
-                    f"{d.get('gen_filt', float('nan')):.2f} & {d.get('wrong_accepted', float('nan')):.2f} \\\\\n")
+        for ds in ("wikidata", "quest"):
+            for g in ("Top", "Middle", "Tail"):
+                d = e1[ds].get(g, {})
+                f.write(f"{ds} & {g} & {d.get('accepted', float('nan')):.2f} & {d.get('generated', float('nan')):.2f} & "
+                        f"{d.get('gen_filt', float('nan')):.2f} & {d.get('wrong_accepted', float('nan')):.2f} \\\\\n")
     print(json.dumps(e1, indent=1))'''),
-        code(r'''# ---- E2 (Figure 2): inversion along the training-stage chain and per reference
-CHAIN = ["olmo2-base", "olmo2-sft", "olmo2-dpo", "olmo2-instruct", "qwen3-8b-base", "qwen3-8b"]
+        code(r'''# ---- E2: RQ2 and RQ3. Inversion of the generator vs. the validator on the SAME pairs
+# (correct tail x wrong head); the validator's inversion is the belief control for RQ3.
+# Every chain is read under both templates, and under both popularity measures.
+CHAINS = {"olmo2": ["olmo2-base", "olmo2-sft", "olmo2-dpo", "olmo2-instruct"],
+          "tulu3": ["llama31-8b-base", "tulu3-sft", "tulu3-dpo", "tulu3-rl"],
+          "qwen3": ["qwen3-8b-base", "qwen3-8b"]}
 e2 = {}
-for k in CHAIN:
-    p = f"{RESULTS}/e2_{k}_plain.jsonl"
-    if os.path.exists(p):
-        e2[k] = e2_summary(p, items); print(k, {a: b for a, b in e2[k].items() if not isinstance(b, dict)})
+for chain, ks in CHAINS.items():
+    for mode in ("plain", "chat"):
+        for key in ("popularity", "popularity_en", "popularity_olmo"):
+            for k in ks:
+                p = f"{RESULTS}/e2_{k}_{mode}.jsonl"
+                if os.path.exists(p):
+                    e2[f"{k}|{mode}|{key}"] = s = e2_summary(p, items, key=key)
+                    print(k, mode, key, "inv_gen", s["inv_plain"], "inv_val", s["inv_validator"],
+                          "dv", s["dv_margin"], "slope", round(s["habit_slope"], 3))
 numbers["E2"] = e2
+# contrastive reference = the chain's base model (plain template, same answers): divides out only
+# what post-training added
+numbers["E2_base_contrast"] = {}
+for chain, ks in CHAINS.items():
+    pb = f"{RESULTS}/e2_{ks[0]}_plain.jsonl"
+    for k in ks[1:]:
+        pp = f"{RESULTS}/e2_{k}_plain.jsonl"
+        if os.path.exists(pb) and os.path.exists(pp):
+            numbers["E2_base_contrast"][k] = r = e2_base_contrast(pp, pb, items)
+            print("base contrast", k, r)
+pc = f"{RESULTS}/e2_qwen3-8b_chat.jsonl"
+if os.path.exists(pc):
+    numbers["E2_pairs"] = e2_pair_counts(pc, items); print("pairs", numbers["E2_pairs"])
+CHAIN = [k for ks in CHAINS.values() for k in ks]
+e2 = {k: e2[f"{k}|plain|popularity"] for k in CHAIN if f"{k}|plain|popularity" in e2}
 if e2:
     fig, ax = plt.subplots(1, 2, figsize=(9, 3.2))
     ks = [k for k in CHAIN if k in e2]
@@ -252,32 +302,37 @@ if paths:
     e3 = e3_table(paths, items); cost = cost_table(paths)
     numbers["E3"] = {f"{m}|{meth}|{ds}": {k: v for k, v in r.items() if k != "curve"} for (m, meth, ds), r in e3.items()}
     numbers["cost"] = {f"{m}|{meth}": v for (m, meth), v in cost.items()}
-    order = ["sample_t1", "sample_t15", "verbalized", "exclusion", "thinking", "vip_lam0", "vip"]
+    order = ["sample_t1", "sample_t15", "verbalized", "exclusion", "tail_prompt", "alphabet", "thinking", "vip_lam0", "vip"]
+    P_LEVEL = 0.7      # main precision level; 0.5 and 0.9 are in numbers.json
+    fmt = lambda x: "--" if x != x else f"{x:.3f}"
     with open(f"{PAPER}/table_e3.tex", "w") as f:
         for m in sorted({k[0] for k in e3}):
             for meth in order:
                 cells = []
                 for ds in ("wikidata", "quest"):
                     r = e3.get((m, meth, ds))
-                    cells += [f"{r['auprc']:.3f}", f"{r['tail_auprc']:.3f}"] if r else ["--", "--"]
+                    cells += [fmt(r[f"tail_recall@{P_LEVEL}"]), fmt(r["auprc"])] if r else ["--", "--"]
                 f.write(f"{m} & {meth} & " + " & ".join(cells) + " \\\\\n")
     with open(f"{PAPER}/table_ablation.tex", "w") as f:
-        for meth in ["vip", "vip_lam0", "vip_ref_empty", "vip_ref_inv", "vip_share_list", "vip_no_validator"]:
+        for meth in ["vip", "vip_lam0", "vip_default", "vip_no_c0", "vip_ref_empty", "vip_ref_inv",
+                     "vip_share_list", "vip_no_validator"]:
             rs = [e3.get(("qwen3-8b", meth, ds)) for ds in ("wikidata", "quest")]
             rs = [r for r in rs if r]
             if rs:
-                f.write(f"{meth} & {np.mean([r['tail_auprc'] for r in rs]):.3f} & {np.mean([r['auprc'] for r in rs]):.3f} \\\\\n")
+                f.write(f"{meth} & {fmt(np.nanmean([r[f'tail_recall@{P_LEVEL}'] for r in rs]))} & "
+                        f"{fmt(np.mean([r['auprc'] for r in rs]))} & {fmt(np.mean([r['alias_rate'] for r in rs]))} \\\\\n")
     print(open(f"{PAPER}/table_e3.tex").read()); print(json.dumps(numbers["cost"], indent=1))
     # precision vs tail recall curves for the main model
     fig, ax = plt.subplots(figsize=(4.5, 3.2))
     for meth in order:
         r = e3.get(("qwen3-8b", meth, "wikidata"))
-        if r: ax.plot(r["curve"]["RT"], r["curve"]["P"], label=meth)
-    ax.set_xlabel("tail recall"); ax.set_ylabel("precision"); ax.legend(fontsize=6); plt.tight_layout()
+        if r: ax.plot(r["curve"]["RT"], r["curve"]["PT"], label=meth)
+    ax.set_xlabel("tail recall"); ax.set_ylabel("tail precision"); ax.legend(fontsize=6); plt.tight_layout()
     plt.savefig(f"{PAPER}/fig_e3_pr.pdf"); plt.show()'''),
-        code(r'''# ---- open-world audit sample (pooled over all methods, stratified by method, blind)
+        code(r'''# ---- open-world audit sample: VIP, VIP lambda=0 and the two strongest baselines, at the
+# operating point (tail precision 0.7), 50 per (method, dataset), deduplicated and blind
 if paths:
-    rows = audit_sample(paths, items, n_per_cell=25)
+    rows = audit_sample(paths, items, e3, n_per_cell=50, model="qwen3-8b", p=0.7)
     with open(f"{PAPER}/openworld_audit.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=["qid", "question", "answer", "method", "model"]); w.writeheader(); w.writerows(rows)
     with open(f"{PAPER}/openworld_audit_blind.csv", "w", newline="", encoding="utf-8") as f:

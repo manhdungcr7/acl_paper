@@ -51,6 +51,10 @@ def run_scoring(model, tok, model_key, items, out_path, mode, batch_size=32, dea
         t0 = time.time()
         scored = {g["id"] for g in it["gold"] if g["id"] in set(it["scored_gold_ids"])}
         ans = [(g, True) for g in it["gold"] if g["id"] in scored] + [(w, False) for w in it["wrong"]]
+        seen_w = {w["id"] for w in it["wrong"]}
+        extra = [w for w in it.get("wrong_head", []) if w["id"] not in seen_w]   # E2 only
+        ans += [(w, False) for w in extra]
+        extra_ids = {w["id"] for w in extra}
         names = [a["name"] for a, _ in ans]
         cols = {}
         for key, q in [("gen", it["question"]), ("ref_bar", it["q_bar"]), ("ref_super", it["q_super"]),
@@ -60,6 +64,7 @@ def run_scoring(model, tok, model_key, items, out_path, mode, batch_size=32, dea
         rows = []
         for j, (a, correct) in enumerate(ans):
             rows.append({"aid": a["id"], "name": a["name"], "correct": correct,
+                         "extra": a["id"] in extra_ids and not correct,
                          "popularity": a["popularity"], "ntok": cols["gen"][j]["ntok"],
                          "gen": cols["gen"][j]["logp"], "gen_min_rel": cols["gen"][j]["min_rel"],
                          "gen_rel_first": cols["gen"][j]["rel_first"],
@@ -112,6 +117,9 @@ VARIANTS = {
     "vip_ref_inv": {"reference": "q_inv"},
     "vip_share_list": {"share_list": True},
     "vip_no_validator": {"use_validator": False},
+    "vip_no_c0": {"use_c0": False},
+    # label-free defaults: nothing estimated on development questions
+    "vip_default": {"lam": 1.0, "beta": 1e-3, "tau_loop": 0.5},
 }
 
 

@@ -64,6 +64,20 @@ def _unit_exclusion(model, tok, item, state, counter):
     return new
 
 
+def _unit_tail_prompt(model, tok, item, state, counter):
+    """Ask explicitly for lesser-known correct answers, excluding those already given."""
+    seen = state.setdefault("names", [])
+    msg = (f"{item['question']}\nList correct answers that are less well known, avoiding the most "
+           "famous ones" + (f" and the ones already listed: {'; '.join(seen)}" if seen else "") +
+           ". One per line, each line starting with '- '. Give only the names.")
+    texts = _generate(model, tok, chat_prefix(tok, msg), counter, n=1, temperature=1.0)
+    new = [a for t in texts for a in parse_list(t)]
+    for a in new:
+        if norm(a) not in {norm(s) for s in seen}:
+            seen.append(a)
+    return new
+
+
 def _unit_thinking(model, tok, item, state, counter):
     prompt = chat_prefix(tok, f"{item['question']}\n{LIST_INSTRUCTION}", thinking=True)
     texts = _generate(model, tok, prompt, counter, n=1, temperature=0.6, top_p=0.95, max_new=2048)
@@ -74,11 +88,29 @@ def _unit_thinking(model, tok, item, state, counter):
     return out
 
 
+LETTERS = "ABCDEFGHIJKLMNOPRSTW"   # initials ordered so the most common ones come early
+
+
+def _unit_alphabet(model, tok, item, state, counter):
+    """Structured decomposition: one call per initial letter, cycling through LETTERS, asking
+    for correct answers whose name starts with that letter (logit-free, splits the search space)."""
+    i = state.get("i", 0)
+    state["i"] = i + 1
+    letter = LETTERS[i % len(LETTERS)]
+    msg = (f"{item['question']}\n"
+           f"List correct answers whose name starts with the letter {letter}. "
+           "One per line, each line starting with '- '. Give only the names.")
+    texts = _generate(model, tok, chat_prefix(tok, msg), counter, n=1, temperature=1.0)
+    return [a for t in texts for a in parse_list(t)]
+
+
 UNITS = {
+    "alphabet": _unit_alphabet,
     "sample_t1": lambda m, t, i, s, c: _unit_sampling(m, t, i, s, c, 1.0),
     "sample_t15": lambda m, t, i, s, c: _unit_sampling(m, t, i, s, c, 1.5),
     "verbalized": _unit_verbalized,
     "exclusion": _unit_exclusion,
+    "tail_prompt": _unit_tail_prompt,
     "thinking": _unit_thinking,
 }
 

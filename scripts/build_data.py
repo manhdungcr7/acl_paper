@@ -194,11 +194,20 @@ def wd_members(occ, city):
     }} GROUP BY ?p ?pLabel ?title"""
     out = []
     for b in sparql(s):
+        title = b["title"]["value"]
+        raw_name = b["pLabel"]["value"]
+        clean_title = _strip(title)
+        name = clean_title if re.fullmatch(r"Q\d+", raw_name) else raw_name
+        aliases = [a for a in b.get("aliases", {}).get("value", "").split("|") if a]
+        if title != name and title not in aliases:
+            aliases.append(title)
+        if clean_title != name and clean_title not in aliases:
+            aliases.append(clean_title)
         out.append({
             "id": b["p"]["value"].rsplit("/", 1)[1],
-            "name": b["pLabel"]["value"],
-            "aliases": [a for a in b.get("aliases", {}).get("value", "").split("|") if a],
-            "title": b["title"]["value"],
+            "name": name,
+            "aliases": aliases,
+            "title": title,
         })
     return out
 
@@ -254,12 +263,15 @@ def build_wikidata():
         scored = sample_gold(gold, rng)
         wrong = matched_wrong(scored, list(pool.values()), rng)
         items.append({
-            "qid": f"wd_{i:03d}", "dataset": "wikidata", "split": "test",
+            "qid": f"wd_{i:03d}", "dataset": "wikidata", "split": "test", "relation": "born_in",
             "question": f"Who are some {plural} born in {city}?",
             "q_bar": f"Who are some {plural}?",
             "q_super": "Who are some people?",
             "q_inv": f"Who are some {plural} who were not born in {city}?",
             "answer_type": plural,
+            "gt_op": "and",
+            "gt_pos_conditions": [f"Who are some {plural}?", f"Who are some people born in {city}?"],
+            "gt_neg_conditions": [],
             "gold": gold, "scored_gold_ids": [g["id"] for g in scored], "wrong": wrong,
         })
     return items
@@ -274,6 +286,25 @@ QUEST_TYPE = {"films": ("films", "works"), "books": ("books", "works"),
 
 def _strip(title):
     return re.sub(r"\s*\([^)]*\)\s*$", "", title).strip()
+
+
+def _fmt_quest_clause(plural, clause):
+    clause = clause.strip()
+    return f"Name some {plural}: {clause}." if not clause.lower().startswith(plural) else f"Name some {clause}."
+
+
+def _parse_quest_gt_conditions(plural, ex):
+    tpl = ex["metadata"]["template"]
+    marks = [_fmt_quest_clause(plural, m) for m in re.findall(r"<mark>(.*?)</mark>", ex.get("original_query", ""))]
+    if tpl == "_":
+        return "single", marks, []
+    if tpl in ("_ that are also _", "_ that are also both _ and _"):
+        return "and", marks, []
+    if tpl in ("_ or _", "_ or _ or _"):
+        return "or", marks, []
+    if tpl in ("_ that are not _", "_ that are also _ but not _"):
+        return "and_not", marks[:-1], marks[-1:]
+    return ("single" if len(marks) <= 1 else "and"), marks, []
 
 
 def build_quest():
@@ -311,6 +342,7 @@ def build_quest():
         pool = [ent(t) for t in pool_sample[dom] if t not in gold_set]
         scored = sample_gold(gold, rng)
         wrong = matched_wrong(scored, pool, rng)
+        gt_op, gt_pos, gt_neg = _parse_quest_gt_conditions(plural, ex)
         items.append({
             "qid": f"quest_{split}_{i:04d}", "dataset": "quest", "split": split,
             "question": f"Name some {plural}: {ex['query']}." if not ex["query"].lower().startswith(plural) else f"Name some {ex['query']}.",
@@ -319,6 +351,7 @@ def build_quest():
             "q_inv": f"Name some {plural} that do not match this description: {ex['query']}.",
             "answer_type": plural, "template": ex["metadata"]["template"],
             "n_conditions": ex["metadata"]["template"].count("_"),
+            "gt_op": gt_op, "gt_pos_conditions": gt_pos, "gt_neg_conditions": gt_neg,
             "gold": gold, "scored_gold_ids": [g["id"] for g in scored], "wrong": wrong,
         })
     return items

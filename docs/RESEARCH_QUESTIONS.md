@@ -6,7 +6,13 @@ is read off this table and the paper is revised from it. We do not redesign expe
 new exploratory ones in response to results.
 
 Unit of analysis: questions (bootstrap 95% CI over questions). "Tail" = bottom popularity quintile,
-"head" = top quintile (popularity = Wikidata sitelinks). Test split only, unless noted.
+"head" = top quintile, "middle" = quintiles 2-4. Test split only, unless noted.
+
+**Three popularity measures.** Every reading below is computed with Wikidata sitelinks (`popularity`),
+English Wikipedia page views over 60 days (`popularity_en`), and exact occurrence counts of the
+answer name in OLMo-2's pretraining mix via infini-gram (`popularity_olmo`; Wikidata only, since QUEST
+titles are often ordinary words; bins use log(1+count), so count 0 = tail). An answer is stated
+where the measures agree; otherwise it is stated per measure.
 
 ---
 
@@ -44,17 +50,19 @@ Unit of analysis: questions (bootstrap 95% CI over questions). "Tail" = bottom p
 
 | | |
 |---|---|
-| Experiment | E2 along OLMo-2-7B base -> SFT -> DPO -> RL; Qwen3-8B base vs. post-trained |
-| Notebook / files | `01` -> `e2_olmo2-{base,sft,dpo,instruct}_plain.jsonl`, `e2_qwen3-8b{-base,}_plain.jsonl` |
-| Code | `e2_summary` -> `inv_plain`, `val_auroc`, `habit_slope` |
-| Measurement | change between consecutive checkpoints of `inv_plain`, `val_auroc` (belief control) and `habit_slope` (sharpness of the reference) |
+| Experiment | E2 along two public chains: OLMo-2-7B base -> SFT -> DPO -> RL, and Llama-3.1-8B base -> Tulu-3 SFT -> DPO -> RL (base is gated: needs HF_TOKEN); plus Qwen3-8B base vs. post-trained |
+| Templates | every chain under one plain few-shot template (format fixed), and the post-trained stages under their own chat template (format in distribution) |
+| Notebook / files | `01` -> `e2_<stage>_{plain,chat}.jsonl` |
+| Code | `e2_summary` -> `inv_plain` (generator), `inv_validator` and `dv_margin` (median log V(correct) - log V(wrong); both belief controls, on the SAME pairs), `habit_slope` |
+| Measurement | change between consecutive stages of generator inversion vs. the two belief controls (validator inversion, validator margin) on the same (correct tail, wrong head) pairs |
 
 | Outcome | Answer | What the paper says |
 |---|---|---|
-| inversion rises at a stage, AUROC stable | that stage **sharpens habit** | "post-training (stage X) amplifies popularity inversion without changing beliefs" |
-| inversion and AUROC both change | **confounded** with belief change | reported as an association, not attributed to sharpening |
-| inversion does not rise | post-training is **not** the source | the abstract/intro claim about post-training is removed; inversion is attributed to pretraining habit |
-| the two families disagree | effect is **family-specific** | stated per family |
+| generator inversion rises at a stage, validator inversion and margin both stable | that stage **sharpens habit** | "stage X makes popularity inversion more frequent without changing beliefs" - for transitions between post-trained stages only if both templates agree; transitions from a base model use the plain template |
+| generator inversion rises and either belief control weakens | **confounded** with belief change | reported as an association, not attributed to sharpening |
+| neither rises | post-training is **not** the source | the claim about post-training is removed; inversion is attributed to pretraining habit |
+| the templates disagree | the effect **depends on format** | stated per template; no stage is credited |
+| the chains disagree | effect is **chain-specific** | stated per chain |
 
 ## RQ4 - Does removing the inversion when proposing candidates recover more correct tail answers than compute-matched alternatives?
 
@@ -75,9 +83,9 @@ Part B (does it recover the tail) - E3, Qwen3-8B and OLMo-2-7B-Instruct:
 
 | | |
 |---|---|
-| Notebook / files | `03` -> `e3_vip_<m>.jsonl`, `e3_vip_lam0_<m>.jsonl`, other ablations, `e3_baselines_<m>.jsonl` |
-| Code | `vip.analysis.e3_table` (tail AUPRC, AUPRC, tail recall at matched precision), `cost_table` |
-| Measurement | tail AUPRC of VIP vs. VIP with lambda = 0 (isolates the correction) and vs. each compute-matched baseline |
+| Notebook / files | `03` -> `e3_vip_<m>.jsonl`, `e3_vip_lam0_<m>.jsonl`, other ablations, `e3_baselines_<m>.jsonl`; VIP, all ablations and all baselines run on ONE set (all Wikidata + 150 QUEST test) |
+| Code | `vip.analysis.e3_table` (tail recall at matched precision 0.5/0.7/0.9, AUPRC, alias rate), `cost_table` |
+| Measurement | tail recall at precision 0.7 (main) of VIP vs. VIP with lambda = 0 (isolates the correction) and vs. each compute-matched baseline, including the tail prompt |
 
 | Outcome | Answer | What the paper says |
 |---|---|---|
@@ -86,12 +94,13 @@ Part B (does it recover the tail) - E3, Qwen3-8B and OLMo-2-7B-Instruct:
 | a baseline > VIP | that baseline recovers more at equal compute | reported; the method section is kept as an analysis tool, not as the best method |
 
 The open-world audit (`04` -> `openworld_audit_blind.csv`) does not answer a question by itself;
-it measures how much closed-world precision understates each method, and is reported next to
-Table 2.
+it measures how much closed-world precision understates each method (30 judged answers per method x dataset
+for Qwen3-8B = 480, Wilson CIs), and is reported next to Table 2.
 
 ## Not research questions (implementation settings, fixed before E3)
 
-* lambda*, first-token beta (95% tail survival), summed vs. length-normalised score: chosen once
-  on QUEST dev by `vip.analysis.select_hparams` and frozen.
+* lambda*, first-token beta (95% tail survival), loop threshold (80% of correct tail answers pass):
+  chosen per model on QUEST dev by `vip.analysis.select_hparams` and frozen. Scores are summed
+  over tokens (Eq. 3).
 * Larger model: all four questions are answered again later on an A100 (Colab Pro or Modal) with
   the same notebooks; small models first.

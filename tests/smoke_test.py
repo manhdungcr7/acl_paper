@@ -79,7 +79,7 @@ def main():
               f"tok={r.token_evals} {r.seconds:.1f}s")
         if name == "vip":
             budget = r.token_evals
-    for b in ("sample_t1", "sample_t15", "verbalized", "exclusion", "thinking"):
+    for b in ("sample_t1", "sample_t15", "verbalized", "exclusion", "tail_prompt", "thinking"):
         res = run_baseline(model, tok, ITEM, b, budget=min(budget, 6000), max_units=2)
         print(f"{b:12s} units={res['units']} cands={len(res['candidates'])} tok={res['token_evals']}")
     print("SMOKE TEST PASSED")

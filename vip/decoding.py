@@ -38,6 +38,13 @@ class VocabInfo:
         self.bad = bad.to(device)
 
 
+def clean_name(text):
+    """Keep the name only: cut a parenthetical or a dash-separated gloss (" - born in ...")."""
+    for sep in (" (", "(", " - ", " – ", " — ", " -- "):
+        text = text.split(sep)[0]
+    return text.strip(" -–—,;:")
+
+
 def _forward(model, ids, cache, counter):
     out = model(input_ids=ids, past_key_values=cache, use_cache=True)
     counter.add(ids.numel())
@@ -63,10 +70,15 @@ def _mask_row(lp, text, blocked, vi):
 
 @torch.no_grad()
 def greedy_item(model, tok, cache, logp, blocked, vi, counter, max_len=12):
-    """The model's own next answer c0 (greedy), never completing a blocked answer."""
+    """The model's own next answer c0 (greedy). If the model would end the item on an answer
+    that was already proposed, there is no new c0 this round (returns ""): greedy decoding cannot
+    backtrack, and forcing it past the blocked delimiter would only append a suffix to a repeat."""
     toks = []
     for _ in range(max_len):
         text = tok.decode(toks)
+        raw = logp[0].masked_fill(vi.bad, float("-inf"))
+        if bool(vi.delim[int(raw.argmax())]) and text.strip() and norm(text.strip()) in blocked:
+            return ""
         row = _mask_row(logp[0], text, blocked, vi)
         t = int(row.argmax())
         if bool(vi.delim[t]):
@@ -153,6 +165,7 @@ class VIPConfig:
     reference: str = "q_bar"        # q_bar | q_super | q_inv | empty
     share_list: bool = False        # ablation: reference also sees the accepted list
     use_validator: bool = True      # ablation: no validator
+    use_c0: bool = True             # ablation: no uncorrected greedy candidate
 
 
 @dataclass
@@ -189,7 +202,8 @@ def run_vip(model, tok, item, cfg, vi=None):
     while miss < cfg.patience and b < cfg.rounds:
         x_text = list_prefix(tok, q, "chat", E)
         cache_x, lp_x = _prefix(model, tok, x_text, counter)
-        c0 = greedy_item(model, tok, copy.deepcopy(cache_x), lp_x, S, vi, counter, cfg.max_len)
+        c0 = (greedy_item(model, tok, copy.deepcopy(cache_x), lp_x, S, vi, counter, cfg.max_len)
+              if cfg.use_c0 else "")
         if use_ref:
             if cfg.share_list:
                 cache_r, lp_r = _prefix(model, tok, list_prefix(tok, qref, "chat", E), counter)
@@ -200,8 +214,8 @@ def run_vip(model, tok, item, cfg, vi=None):
         beams = corrected_beam(model, tok, cache_x, lp_x, cache_r, lp_r, cfg.lam, cfg.beta,
                                cfg.width, cfg.max_len, S, vi, counter, cfg.length_norm, cfg.beta_cont)
         K, seen = [], set()
-        for text, sc in [(c0, None)] + beams:
-            text = text.split(" (")[0].split("(")[0].strip(" -,;:")   # names only
+        for text, sc in ([(c0, None)] if c0 else []) + beams:
+            text = clean_name(text)
             k = norm(text)
             if not k or k in S or k in seen:
                 continue
@@ -234,7 +248,8 @@ def run_vip(model, tok, item, cfg, vi=None):
                 A.append(k["answer"])
             cands.append(k)
         if A:
-            E += A
+            vs = {k["answer"]: k["V"] for k in K}
+            E += sorted(A, key=lambda a: -vs[a])          # higher-scored answers first
             miss = 0
         else:
             miss += 1

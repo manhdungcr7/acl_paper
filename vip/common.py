@@ -18,12 +18,18 @@ MODELS = {
     # second family (E2) and enumeration models (E1, E3)
     "qwen3-8b-base": "Qwen/Qwen3-8B-Base",
     "qwen3-8b": "Qwen/Qwen3-8B",
+    # second training-stage chain (E2, RQ3): Llama-3.1-8B base -> Tulu 3 SFT -> DPO -> RL
+    "llama31-8b-base": "meta-llama/Llama-3.1-8B",   # gated: needs an HF token with access
+    "tulu3-sft": "allenai/Llama-3.1-Tulu-3-8B-SFT",
+    "tulu3-dpo": "allenai/Llama-3.1-Tulu-3-8B-DPO",
+    "tulu3-rl": "allenai/Llama-3.1-Tulu-3-8B",
     "qwen3-14b": "Qwen/Qwen3-14B",          # loaded in 4-bit on T4s
     "qwen3-32b": "Qwen/Qwen3-32B",          # larger model: run later on an A100 (Colab Pro / Modal)
     # tiny model for smoke tests
     "qwen3-0.6b": "Qwen/Qwen3-0.6B",
 }
-CHAT_MODELS = {"olmo2-sft", "olmo2-dpo", "olmo2-instruct", "qwen3-8b", "qwen3-14b", "qwen3-32b", "qwen3-0.6b"}
+CHAT_MODELS = {"olmo2-sft", "olmo2-dpo", "olmo2-instruct", "tulu3-sft", "tulu3-dpo", "tulu3-rl",
+               "qwen3-8b", "qwen3-14b", "qwen3-32b", "qwen3-0.6b"}
 FOUR_BIT = {"qwen3-14b"}
 
 
@@ -31,6 +37,8 @@ def load_model(key, max_gpu_mem="14GiB"):
     from transformers import AutoModelForCausalLM, AutoTokenizer
     name = MODELS.get(key, key)
     tok = AutoTokenizer.from_pretrained(name)
+    if tok.chat_template is None and key in CHAT_MODELS:
+        raise ValueError(f"{key} has no chat template")
     if tok.pad_token_id is None:
         tok.pad_token = tok.eos_token
     import transformers
