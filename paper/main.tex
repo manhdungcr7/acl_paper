@@ -108,24 +108,30 @@ because it judges each candidate on its own rather than letting candidates
 compete for one probability mass.
 
 \paragraph{This paper.} We study constrained one-to-many questions, which
-ask for entities of a type that satisfy a condition. We make three claims,
-each tested by one experiment.
+ask for entities of a type that satisfy a condition. We ask four questions,
+each answered by one measurement.
+% NOTE: rewrite each item as a finding once its answer is known (docs/RESEARCH_QUESTIONS.md).
 \begin{itemize}
-  \item \textbf{The tail is lost at generation} (E1). This extends the
-  judging--enumerating gap of \citet{chen2026judging} to factual lists
-  stratified by popularity. Models accept tail answers when asked about them
-  one at a time but rarely generate them.
-  \item \textbf{The loss is a popularity inversion, and post-training
-  amplifies it} (E2). We derive the inversion condition. We show that the set
-  of inverted pairs can only grow as habit sharpens, and we test this across
-  the base, SFT, DPO and RL checkpoints of OLMo-2 \citep{olmo2025olmo2},
-  controlling for changes in the model's beliefs. A broader question of the
-  same type removes the inversion.
-  \item \textbf{Removing the inversion recovers the tail} (E3). \method{}
-  recovers more tail answers than compute-matched sampling, diversity
-  prompting, repeated exclusion and thinking, all filtered by the same
-  validator. Its gain over an otherwise identical procedure without
-  correction isolates the effect of the correction.
+  \item \textbf{RQ1: Where are rare correct answers lost, at generation or
+  at judgment?} (E1) We compare, by popularity, how often the model accepts
+  a correct answer when asked about it alone with how often it generates it.
+  This extends the judging--enumerating gap of \citet{chen2026judging} to
+  factual lists stratified by popularity.
+  \item \textbf{RQ2: Does generation rank popular wrong answers above rare
+  correct ones more often than the model's own judgment does?} (E2) We
+  derive when this \emph{popularity inversion} occurs and measure it on known
+  answers.
+  \item \textbf{RQ3: Does post-training increase inversion beyond what
+  changes in belief explain?} (E2) We derive that inversion can only grow as
+  habit sharpens. We measure it along the base, SFT, DPO and RL checkpoints of
+  OLMo-2 \citep{olmo2025olmo2}, holding the validator's discrimination fixed
+  as a control.
+  \item \textbf{RQ4: Does removing the inversion when proposing candidates
+  recover more correct tail answers than compute-matched alternatives?} (E2,
+  E3) We first measure which reference removes the inversion. We then
+  compare \method{} with an otherwise identical procedure without
+  correction, and with sampling, diversity prompting, repeated exclusion and
+  thinking, all filtered by the same validator.
 \end{itemize}
 
 % =============================================================================
@@ -364,6 +370,43 @@ $P=2$ and $B=30$; no other parameter is tuned.
 \section{Experimental Setup}
 \label{sec:experiments}
 
+\paragraph{Questions, measurements and readings.} Each research question is
+answered by one pre-specified measurement. We fix in advance how each
+possible outcome is read, so that every result answers its question.
+\begin{itemize}
+  \item \textbf{RQ1} (E1). We measure the gap between acceptance when asked
+  and generation in 16 lists, per popularity bin.
+  \begin{itemize}
+    \item If the gap is larger in the tail than in the head, rare answers are
+    lost at generation.
+    \item If tail acceptance itself is low, they are lost at judgment too.
+    The validator's false-acceptance rate per bin tells whether its
+    judgments are informative there.
+  \end{itemize}
+  \item \textbf{RQ2} (E2). We compare the inversion rate of the generator
+  with that of the validator on the same pairs. A higher generator rate
+  answers yes; equal rates answer no.
+  \item \textbf{RQ3} (E2). We measure the change in inversion rate between
+  consecutive checkpoints alongside the change in validator AUROC and in
+  habit sharpness.
+  \begin{itemize}
+    \item If inversion rises while AUROC is stable, post-training sharpens
+    habit.
+    \item If both move, the effect is confounded with a change in belief.
+    \item If inversion does not rise, post-training is not its source.
+  \end{itemize}
+  \item \textbf{RQ4} (E2, E3). We measure the inversion rate under each
+  reference at its $\lambda^{*}$. We then measure tail AUPRC of \method{}
+  against \method{} with $\lambda=0$ and against the compute-matched
+  baselines.
+  \begin{itemize}
+    \item A gain over $\lambda=0$ means that removing the inversion recovers
+    the tail.
+    \item No gain means that, once repetition is blocked and the validator
+    filters, inversion is not what limits recovery.
+  \end{itemize}
+\end{itemize}
+
 \paragraph{Data.} We use constrained one-to-many questions with known answer
 sets.
 \begin{itemize}
@@ -413,9 +456,9 @@ residual rate of answers that are in fact correct.
   $\rightarrow$ DPO $\rightarrow$ RL \citep{olmo2025olmo2}, all publicly
   released. A second family, Qwen3-8B base vs.\ post-trained, tests whether
   the effect generalizes. These models are used for scoring only (E1, E2).
-  \item \emph{Enumeration} (E3): Qwen3-8B, OLMo-2-7B-Instruct and, to test
-  scale, Qwen3-14B. Qwen3-14B is quantized to 4 bits so that it fits our
-  GPUs.
+  \item \emph{Enumeration} (E3): Qwen3-8B and OLMo-2-7B-Instruct. All four
+  questions are also answered for a larger model, \todo{Qwen3-32B on an
+  A100}, to test whether the answers hold at scale.
 \end{itemize}
 Base models are not trained with chat templates. Comparing checkpoints under
 different templates would therefore confound each training stage with the
@@ -578,7 +621,7 @@ Model & Method (all + validator) & All & Tail & All & Tail \\
 & \method{}, $\lambda=0$ & -- & -- & -- & -- \\
 & \method{} & -- & -- & -- & -- \\
 \midrule
-\multirow{7}{*}{Qwen3-14B}
+\multirow{7}{*}{\todo{Qwen3-32B}}
 & Sampling, $T{=}1$ & -- & -- & -- & -- \\
 & Sampling, $T{=}1.5$ & -- & -- & -- & -- \\
 & Verbalized Sampling & -- & -- & -- & -- \\

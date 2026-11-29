@@ -19,10 +19,11 @@ MODELS = {
     "qwen3-8b-base": "Qwen/Qwen3-8B-Base",
     "qwen3-8b": "Qwen/Qwen3-8B",
     "qwen3-14b": "Qwen/Qwen3-14B",          # loaded in 4-bit on T4s
+    "qwen3-32b": "Qwen/Qwen3-32B",          # larger model: run later on an A100 (Colab Pro / Modal)
     # tiny model for smoke tests
     "qwen3-0.6b": "Qwen/Qwen3-0.6B",
 }
-CHAT_MODELS = {"olmo2-sft", "olmo2-dpo", "olmo2-instruct", "qwen3-8b", "qwen3-14b", "qwen3-0.6b"}
+CHAT_MODELS = {"olmo2-sft", "olmo2-dpo", "olmo2-instruct", "qwen3-8b", "qwen3-14b", "qwen3-32b", "qwen3-0.6b"}
 FOUR_BIT = {"qwen3-14b"}
 
 

@@ -98,7 +98,7 @@ Expected time on T4 x2: about 20-40 minutes per job. Split `JOBS` over sessions 
     ("olmo2-base", "plain"), ("olmo2-sft", "plain"), ("olmo2-dpo", "plain"), ("olmo2-instruct", "plain"),
     ("qwen3-8b-base", "plain"), ("qwen3-8b", "plain"),
     ("qwen3-8b", "chat"), ("olmo2-instruct", "chat"),
-    # ("qwen3-14b", "chat"),   # only needed if E3 is also run with Qwen3-14B
+    # ("qwen3-32b", "chat"),   # later, on an A100, for the larger-model run
 ]
 ITEMS = load_items(("wikidata", "quest"))        # 60 Wikidata + 100 QUEST dev + 400 QUEST test
 print(len(ITEMS), "questions")
@@ -117,7 +117,7 @@ for key, mode in JOBS:
         code(r'''# Hyper-parameters for E3, estimated on QUEST development questions (Section 4 of the paper).
 from vip.analysis import load_items as all_items, select_hparams
 items = all_items()
-for key in ("qwen3-8b", "olmo2-instruct", "qwen3-14b"):
+for key in ("qwen3-8b", "olmo2-instruct", "qwen3-32b"):
     p = f"{RESULTS}/e2_{key}_chat.jsonl"
     if os.path.exists(p):
         hp = select_hparams(p, items)
@@ -159,13 +159,14 @@ Order inside one model: (1) VIP, which fixes the per-question compute budget; (2
 ablations (main model only); (3) every baseline, each given VIP's token-evaluation budget on the
 same question and filtered by the same validator.
 
-Run once per model: `qwen3-8b` (main, with ablations and thinking), `olmo2-instruct`, and
-optionally `qwen3-14b` (4-bit). Expect several hours per model; the notebook stops starting new
-questions after `TIME_LIMIT_H` and resumes in the next session.
+Run once per model: `qwen3-8b` (main, with ablations and thinking), then `olmo2-instruct`.
+The larger model (`qwen3-32b`) is run later on an A100 with the same notebooks. Expect several
+hours per model; the notebook stops starting new questions after `TIME_LIMIT_H` and resumes in
+the next session. Which research question each output answers: `docs/RESEARCH_QUESTIONS.md`.
 
 """ + SAVE_NOTE),
         code(SETUP), code(HELPERS), code(SMOKE),
-        code(r'''MODEL = "qwen3-8b"                 # "qwen3-8b" | "olmo2-instruct" | "qwen3-14b"
+        code(r'''MODEL = "qwen3-8b"                 # "qwen3-8b" | "olmo2-instruct" | later on A100: "qwen3-32b"
 MAIN_ITEMS = load_items(("wikidata",)) + load_items(("quest",), splits=("test",), limit=150, seed=2)
 ABLATION_ITEMS = load_items(("wikidata",)) + load_items(("quest",), splits=("test",), limit=50, seed=2)
 RUN_ABLATIONS = MODEL == "qwen3-8b"

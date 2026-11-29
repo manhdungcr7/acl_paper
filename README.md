@@ -22,6 +22,11 @@ Popularity of an answer = number of Wikipedia language editions (Wikidata siteli
 Wrong answers are matched in popularity to a stratified sample of at most 100 gold answers per
 question. Rebuild with `python scripts/build_data.py` (CPU, needs internet).
 
+## What each experiment answers
+
+See [`docs/RESEARCH_QUESTIONS.md`](docs/RESEARCH_QUESTIONS.md): four research questions, the measurement
+that answers each, and how every possible outcome is read into the paper (fixed before running).
+
 ## Running on Kaggle (GPU T4 x2, Internet ON)
 
 Run the notebooks in order. Each one clones this repository, installs `requirements.txt`, runs a
@@ -33,7 +38,7 @@ questions are skipped. Sessions stop starting new questions after `TIME_LIMIT_H 
 |---|---|---|
 | `01_E2_scoring` | `e2_<model>_{plain,chat}.jsonl` for the OLMo-2 chain, Qwen3-8B base/post-trained, and chat scoring of the enumeration models; then `hparams_<model>.json` (lambda*, beta, length normalisation from QUEST dev) | ~20-40 min per job, 8 jobs |
 | `02_E1_sampled_lists` | `e1_lists_qwen3-8b.jsonl` (16 sampled lists per question) | ~2-3 h |
-| `03_E3_enumeration` (set `MODEL`) | `e3_vip_<model>.jsonl`, ablations (Qwen3-8B), `e3_baselines_<model>.jsonl` (compute-matched) | several hours per model; split over sessions |
+| `03_E3_enumeration` (set `MODEL`: `qwen3-8b`, then `olmo2-instruct`; `qwen3-32b` later on an A100) | `e3_vip_<model>.jsonl`, ablations (Qwen3-8B), `e3_baselines_<model>.jsonl` (compute-matched) | several hours per model; split over sessions |
 | `04_analysis` (CPU) | `results/paper/`: `numbers.json`, LaTeX rows for Tables 1-3, figures, blind open-world audit sheet | minutes |
 
 Attach the output of `01` when running `03` (it needs `hparams_<model>.json`). Attach all outputs
