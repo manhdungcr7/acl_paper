@@ -1,10 +1,6 @@
 __pycache__/
 *.pyc
-data/raw/listqa_*.jsonl
-data/raw/quest_*.jsonl
 results/
-paper/*.aux
-paper/*.log
-paper/*.bbl
-paper/*.blg
-paper/*.out
+local_work/
+data/raw/
+.pytest_cache/

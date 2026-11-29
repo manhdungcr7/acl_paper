@@ -1,5 +1,6 @@
-# Versions used for the local smoke test (tests/smoke_test.py). Kaggle provides torch.
-transformers==5.13.0
-accelerate>=1.10
-bitsandbytes>=0.45      # only for Qwen3-14B in 4-bit
-nbformat>=5.9
+torch
+transformers>=4.51
+numpy
+pandas
+matplotlib
+requests
