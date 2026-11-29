@@ -37,7 +37,9 @@ CELLS = [
 - *Static Samplers*: `temp_1.0`, `temp_1.5`, `top_k` (`k=50`), `top_p` (`p=0.9`)
 - *Information-Theoretic*: `typical` (TACL 2023), `eta` (EMNLP Findings 2022)
 - *Adaptive & Logit-Space SOTA*: `min_p` (ICLR 2025 Oral), `top_nsigma` (ACL 2025), `edt` (EDT 2024)
-- *Set-Level / Factuality / Conditional*: `wor_trie` (Sampling W/O Replacement), `dola` (ICLR 2024), `exclusion` (COLM 2026), `verbalized` (VS 2026), `sample_verify` (CoVe, ACL Findings 2024)
+- *Set-Level / Factuality / Conditional*: `wor_trie` (sequential sampling without replacement by prefix-trie masking; a practical approximation, **not** Stochastic Beam Search), `dola` (static mid-layer variant of DoLa, ICLR 2024), `exclusion` (iterative exclusion prompting), `verbalized` (Verbalized-Sampling prompt; the stated probabilities are discarded), `sample_verify` (sample, then Yes/No check as in CoVe, ACL Findings 2024)
+
+Exact hyper-parameters and how each method differs from its source paper: `docs/BASELINES.md`.
 """),
     code("""
 # ---- Experiment Configuration ----

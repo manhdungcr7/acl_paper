@@ -84,9 +84,10 @@ def repeated_sampling(llm, q, budget, sampler_spec, prompt_tpl=LIST, parallel=4)
 # Group 4: Set-Level Without-Replacement, Conditional, Verbalized & CoVe
 # ---------------------------------------------------------------------------
 def sampling_without_replacement(llm, q, budget, temperature=1.0):
-    """10. Sequence-level Sampling Without Replacement (Kool et al., ICML 2019).
-    Sequential rounds where each new list masks out the exact token completion of every entity
-    already drawn in previous lists, preventing probability mass from re-collapsing onto head items."""
+    """10. Sequential sampling without replacement, in the spirit of Kool et al. (ICML 2019).
+    NOT Stochastic Beam Search / Gumbel-top-k: each new list is sampled while a prefix trie masks
+    the last token of every entity already drawn, so an exact repeat of a known name cannot be
+    completed. Variants of a name (other spelling, other order) are not blocked."""
     p = llm.chat(LIST.format(q=q))
     P = llm.n_tokens(p)
     used, seen, seen_norms = 0, [], set()
