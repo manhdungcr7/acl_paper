@@ -8,7 +8,7 @@ import sys
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from setqa.data import Matcher, dedup, norm, parse_list  # noqa: E402
+from setqa.data import Matcher, dedup, norm, parse_list, parse_single  # noqa: E402
 from setqa.metrics import aggregate, score_question, tail_ids  # noqa: E402
 from setqa.samplers import (EDTProcessor, EtaProcessor, LocallyTypicalProcessor,  # noqa: E402
                             MinPProcessor, TopKProcessor, TopNSigmaProcessor,
@@ -58,6 +58,18 @@ def test_parse_list_preserves_subtitles_and_strips_glosses():
     ]
 
 
+def test_parse_single():
+    assert parse_single("Albert Einstein.") == "Albert Einstein"
+    assert parse_single("- **Marie Curie** (1867-1934)") == "Marie Curie"
+    assert parse_single("Answer: Avengers: Endgame") == "Avengers: Endgame"
+    assert parse_single("<think>\nlet me recall\n</think>\nMission: Impossible – Fallout") == (
+        "Mission: Impossible – Fallout"
+    )
+    assert parse_single("2001: A Space Odyssey") == "2001: A Space Odyssey"
+    assert parse_single("I don't know.") is None
+    assert parse_single("   ") is None
+
+
 def test_dedup_counts_aliases_once():
     it = item()
     m = Matcher(it["answers"])
@@ -74,6 +86,8 @@ def test_metrics_worked_example():
     assert math.isclose(s["recall"], 3 / 10)
     assert math.isclose(s["f1"], 2 * 0.75 * 0.3 / 1.05)
     assert math.isclose(s["tail_recall"], 1 / 2)
+    assert math.isclose(s["top1_share"], 2 / 5)     # Person A + P. A = 2 of 5 raw draws
+    assert math.isclose(s["sample_acc"], 4 / 5)     # 4 of 5 raw draws match gold
     assert s["recall_by_tier"][1] == 1.0 and s["recall_by_tier"][5] == 0.5
 
 

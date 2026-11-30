@@ -63,14 +63,47 @@ class Matcher:
 # parsing model output into a list of names
 # ---------------------------------------------------------------------------
 _BULLET = re.compile(r"^\s*(?:[-*•–]+|\d+[.)])\s*")
+_SINGLE_PREFIX = re.compile(
+    r"^\s*(?:(?:one\s+)?(?:correct\s+)?answer\s*[:=-]|response\s*[:=-]|entity\s*[:=-])\s*", re.I
+)
 _PROB_TAG = re.compile(r"\s*[\(\[]\s*(?:prob(?:ability)?|p|confidence)\s*[:=][^)\]]*[\)\]]\s*$", re.I)
 _LOWER_GLOSS = re.compile(r"\s+[-–—]\s+[a-z0-9].*$")
+_REFUSALS = {
+    "none", "unknown", "n a", "na", "null", "i dont know", "i don t know", "i do not know",
+    "no answer", "not applicable", "unsure",
+}
+
+
+def _clean_item(s):
+    s = s.replace("**", "").strip().strip("\"'“”‘’`")
+    s = _PROB_TAG.sub("", s).strip()                # verbalized sampling probability tag
+    s = re.sub(r"\s*\([^)]*\)\s*$", "", s).strip()  # trailing parenthetical gloss
+    s = _LOWER_GLOSS.sub("", s).strip()             # e.g. ' - born 1900'
+    return s.strip(" .,;:*?!\"'“”‘’`")
+
+
+def parse_single(text):
+    """Extract a single entity answer from a one-answer completion (returns str or None)."""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+    if "<think>" in text:
+        text = text.split("<think>", 1)[0].strip()
+    for raw_line in text.splitlines():
+        line = _SINGLE_PREFIX.sub("", raw_line.strip())
+        line = _BULLET.sub("", line).strip()
+        s = _clean_item(line)
+        if not s:
+            continue
+        if len(s) > 120 or norm(s) in _REFUSALS:
+            return None
+        return s
+    return None
 
 
 def parse_list(text, truncated=False):
     """One answer per line. If generation was cut by the budget, the last line may be
     incomplete and is dropped. Preserves colons and capitalized subtitles inside real titles
     (e.g. 'Avengers: Endgame', 'Mission: Impossible – Fallout')."""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     lines = text.split("\n")
     if truncated and lines:
         lines = lines[:-1]
@@ -78,12 +111,8 @@ def parse_list(text, truncated=False):
     for line in lines:
         if not _BULLET.match(line):
             continue                                   # only list items count as answers
-        s = _BULLET.sub("", line).replace("**", "").strip()
-        s = _PROB_TAG.sub("", s).strip()               # verbalized sampling probability tag
-        s = re.sub(r"\s*\([^)]*\)\s*$", "", s).strip() # trailing parenthetical gloss
-        s = _LOWER_GLOSS.sub("", s).strip()            # e.g. ' - born 1900'
-        s = s.strip(" .,;:*\"'")
-        if s and len(s) <= 120:
+        s = _clean_item(_BULLET.sub("", line))
+        if s and len(s) <= 120 and norm(s) not in _REFUSALS:
             out.append(s)
     return out
 

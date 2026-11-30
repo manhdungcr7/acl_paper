@@ -11,8 +11,10 @@ data/            quest.jsonl (400), qampari.jsonl (350), wikidata.jsonl (150)
 scripts/         build_quest.py, build_qampari.py, build_wikidata.py, build_notebook.py
 setqa/           data.py (parsing & canonical entity matching), metrics.py (P, R, F1, TailR),
                  samplers.py (custom PyTorch LogitsProcessors for SOTA samplers),
+                 headroom.py (RQ4: does the model accept the answers it never draws?),
+                 audit.py (open-world audit sample),
                  llm.py (batched HF generation & strict token accounting),
-                 methods.py (all 15 baseline & SOTA sampling methods -> 26 variants),
+                 methods.py (26 sampling configurations -> 47 result rows),
                  run.py (resumable multi-GPU shard runner), evaluate.py (tables & CSV)
 notebooks/       01_sampling_baselines.ipynb  (ready-to-run on Kaggle GPU T4 x2)
 tests/           test_metrics.py (CPU unit tests), smoke_test.py (end-to-end GPU test)

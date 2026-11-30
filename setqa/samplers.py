@@ -58,8 +58,9 @@ class TopPProcessor(LogitsProcessor):
         if self.p >= 1.0:
             return scores
         sorted_logits, sorted_idx = torch.sort(scores.float(), descending=True, dim=-1)
-        cum_probs = F.softmax(sorted_logits, dim=-1).cumsum(dim=-1)
-        remove_sorted = (cum_probs - F.softmax(sorted_logits, dim=-1)) >= self.p
+        probs = F.softmax(sorted_logits, dim=-1)
+        cum_probs = probs.cumsum(dim=-1)
+        remove_sorted = (cum_probs - probs) >= self.p
         remove_sorted[:, 0] = False
         bad = torch.zeros_like(scores, dtype=torch.bool).scatter_(1, sorted_idx, remove_sorted)
         return _safe_mask(scores, bad)
@@ -149,11 +150,11 @@ class EDTProcessor(LogitsProcessor):
 
 
 class PrefixTrieWORProcessor(LogitsProcessor):
-    """Sequence-level Sampling Without Replacement over list items (Kool et al., ICML 2019).
+    """Sequence-level Sampling Without Replacement over sampled answers (Kool et al., ICML 2019).
     Given a per-row trie mapping entity token prefix `(t_1, ..., t_{m-1})` -> `{t_m}`, masks out
     the completing token `t_m` so already-sampled entity token sequences cannot be drawn again."""
 
-    def __init__(self, tok, init_len: int, tries_per_row: list, nl_ids: set, bullet_chars=" -*•–0123456789.)"):
+    def __init__(self, tok, init_len: int, tries_per_row: list, nl_ids: set, bullet_chars=" \t-*•–\"'"):
         self.tok = tok
         self.init_len = init_len
         self.tries = tries_per_row
@@ -230,26 +231,30 @@ class DoLaProcessor(LogitsProcessor):
             return scores
         lp_final = F.log_softmax(scores.float(), dim=-1)
         p_final = lp_final.exp()
+        lp_f_safe = lp_final.masked_fill(~torch.isfinite(lp_final), 0.0)
 
         best_jsd = None
         best_lp_pre = None
         for h_j in hs_list:
             lp_j = F.log_softmax(self.lm_head(self.norm(h_j)).float(), dim=-1)
             p_j = lp_j.exp()
-            m = 0.5 * (p_final + p_j).clamp(min=1e-12)
-            lm = m.log()
-            kl_f = (p_final * (lp_final.masked_fill(~torch.isfinite(lp_final), 0.0) - lm)).sum(dim=-1)
-            kl_j = (p_j * (lp_j.masked_fill(~torch.isfinite(lp_j), 0.0) - lm)).sum(dim=-1)
-            jsd = 0.5 * (kl_f + kl_j)   # [B]
+            lm = (0.5 * (p_final + p_j).clamp_(min=1e-12)).log_()
+            kl_f = (p_final * (lp_f_safe - lm)).sum(dim=-1)
+            lp_j_safe = lp_j.masked_fill(~torch.isfinite(lp_j), 0.0)
+            kl_j = (p_j * (lp_j_safe - lm)).sum(dim=-1)
+            jsd = 0.5 * (kl_f + kl_j)
+            del p_j, lm, kl_f, lp_j_safe, kl_j
             if best_jsd is None:
                 best_jsd, best_lp_pre = jsd, lp_j
             else:
                 pick = (jsd > best_jsd).unsqueeze(-1)
                 best_jsd = torch.maximum(best_jsd, jsd)
                 best_lp_pre = torch.where(pick, lp_j, best_lp_pre)
+                del lp_j
 
         thr = lp_final.max(dim=-1, keepdim=True).values + self.log_alpha
         contrasted = lp_final - best_lp_pre
+        del p_final, lp_f_safe, best_jsd, best_lp_pre
         return _safe_mask(contrasted, lp_final < thr).to(scores.dtype)
 
 

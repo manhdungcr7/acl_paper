@@ -4,3 +4,4 @@ results/
 local_work/
 data/raw/
 .pytest_cache/
+*.zip

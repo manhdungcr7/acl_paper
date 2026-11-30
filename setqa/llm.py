@@ -56,14 +56,37 @@ class LLM:
             self.tok.pad_token = self.tok.eos_token
         import transformers
         kw = {"dtype": dtype} if int(transformers.__version__.split(".")[0]) >= 5 else {"torch_dtype": dtype}
-        self.model = AutoModelForCausalLM.from_pretrained(name, **kw).to(device).eval()
-        self.device = device
+        if device == "auto":      # 7-8B models: shard the layers over all visible GPUs
+            self.model = AutoModelForCausalLM.from_pretrained(name, device_map="auto", **kw).eval()
+            self.device = self.model.device
+        else:
+            self.model = AutoModelForCausalLM.from_pretrained(name, **kw).to(device).eval()
+            self.device = device
         eos = self.model.generation_config.eos_token_id
         self.eos = set(eos if isinstance(eos, list) else [eos]) | {self.tok.eos_token_id}
         self.max_batch_tokens = max_batch_tokens
         self.key = key
+        self._tok_len_cache = {}
+        if device == "auto" and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            free_gb = max(0.5, min(
+                (torch.cuda.get_device_properties(i).total_memory - torch.cuda.memory_allocated(i)) / (1024 ** 3)
+                for i in range(torch.cuda.device_count())))
+        elif str(device).startswith("cuda") and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            total_gb = torch.cuda.get_device_properties(device).total_memory / (1024 ** 3)
+            used_gb = torch.cuda.memory_allocated(device) / (1024 ** 3)
+            free_gb = max(0.5, total_gb - used_gb)
+        else:
+            free_gb = 8.0
+        # Scale batch cap safely by headroom VRAM above model weights (handles 4GB laptop & 16GB T4 on 4B/8B)
+        self.max_bs = 8 if free_gb < 2.8 else (64 if free_gb >= 6.0 else 24)
+        self.max_bs_dola = max(4, self.max_bs // 2)
+        if free_gb < 2.8:
+            self.max_batch_tokens = min(self.max_batch_tokens, 3000)
         # Precompute newline-containing token ids once for PrefixTrieWORProcessor
-        self.nl_ids = {i for i in range(len(self.tok)) if "\n" in self.tok.decode([i])}
+        pieces = self.tok.batch_decode([[i] for i in range(len(self.tok))])
+        self.nl_ids = {i for i, s in enumerate(pieces) if "\n" in s}
 
     # ------------------------------------------------------------------ prompts
     def chat(self, user, thinking=False):
@@ -72,7 +95,13 @@ class LLM:
                                             add_generation_prompt=True, **kw)
 
     def n_tokens(self, text):
-        return len(self.tok(text, add_special_tokens=False)["input_ids"])
+        n = self._tok_len_cache.get(text)
+        if n is None:
+            if len(self._tok_len_cache) > 8192:
+                self._tok_len_cache.clear()
+            n = len(self.tok(text, add_special_tokens=False)["input_ids"])
+            self._tok_len_cache[text] = n
+        return n
 
     # ------------------------------------------------------------------ generation
     @torch.no_grad()
@@ -84,11 +113,15 @@ class LLM:
             groups.setdefault(r.batch_key(), []).append(i)
         for _, idx in groups.items():
             idx.sort(key=lambda i: -reqs[i].max_new)            # similar lengths together
+            kind = reqs[idx[0]].sampler.get("kind", "greedy")
+            if kind == "dola" and str(self.device).startswith("cuda"):
+                torch.cuda.empty_cache()
+            max_bs = self.max_bs_dola if kind == "dola" else self.max_bs
             j = 0
             while j < len(idx):
                 longest = max(1, reqs[idx[j]].max_new)
-                plen = max(self.n_tokens(reqs[i].prompt) for i in idx[j:j + 32])
-                bs = max(1, min(32, self.max_batch_tokens // (plen + longest)))
+                plen = max(self.n_tokens(reqs[i].prompt) for i in idx[j:j + max_bs])
+                bs = max(1, min(max_bs, self.max_batch_tokens // (plen + longest)))
                 chunk = idx[j:j + bs]
                 for i, resp in zip(chunk, self._run([reqs[i] for i in chunk])):
                     out[i] = resp

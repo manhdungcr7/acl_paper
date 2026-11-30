@@ -1,5 +1,6 @@
 """Generate notebooks/01_sampling_baselines.ipynb (Kaggle, GPU T4 x2).
     python scripts/build_notebook.py
+Cell sources are raw strings, so every backslash in them is written to the notebook as is.
 """
 import json
 import os
@@ -17,42 +18,53 @@ def code(s):
 
 
 CELLS = [
-    md("""
-# 01 -- Sampling Baselines & Current SOTA (Qwen3-4B, Closed-Book, B = 4,000 Tokens)
+    md(r"""
+# 01 -- Single-answer sampling baselines (Qwen3-4B, closed book, N = 100 draws per question)
 
-**Kaggle Setup:**
-1. Right sidebar -> **Session options**:
-   - **Accelerator**: `GPU T4 x2`
-   - **Internet**: `On`
-2. Click **Save Version -> Save & Run All (Commit)** (runs in the background up to 12h even if you close the browser).
-3. **To resume** if a long run ever hits the time limit: attach the previous run's output via *Add Input -> Your Work*, then click *Save & Run All* again -- completed `(question, method)` pairs are skipped automatically.
+Each call asks a frozen model for **one** answer ("Give ONE correct answer ... Reply with ONLY the
+entity name"); a method makes `N = 100` draws per question. Method settings and where each differs from
+its source paper: `docs/BASELINES.md`. Research questions and how each result is read: `docs/PLAN.md`.
 
-**Benchmarks (`data/*.jsonl`):**
-- `QUEST` (100 dev / 300 test, `>= 10` gold answers)
-- `QAMPARI` (50 dev / 300 test, `10 - 150` gold answers)
-- `Wikidata` (50 dev / 100 test, `40 - 250` gold answers)
+**Kaggle setup:** Session options -> Accelerator **GPU T4 x2**, Internet **On**. Then *Save Version ->
+Save & Run All (Commit)*. To resume an interrupted run, attach the previous output (*Add Input -> Your
+Work*) and run again: finished (question, method) pairs are skipped.
 
-**Evaluated Methods (15 methods -> 26 variants with `union` & `vote`):**
-- *Deterministic*: `greedy`
-- *Static Samplers*: `temp_1.0`, `temp_1.5`, `top_k` (`k=50`), `top_p` (`p=0.9`)
-- *Information-Theoretic*: `typical` (TACL 2023), `eta` (`eps=3e-4`, Findings EMNLP 2022)
-- *Adaptive & Logit-Space SOTA*: `min_p` (ICLR 2025 Oral), `top_nsigma` (`n=1.0`, ACL 2025), `edt` (`T0=1.0, theta=1.0, N=0.8, p=0.95`, Zhang et al. 2024)
-- *Set-Level / Factuality / Conditional*: `wor_trie` (sequential prefix-trie without-replacement), `dola` (dynamic JSD premature-layer DoLa, ICLR 2024), `exclusion` (iterative exclusion, COLM 2026), `verbalized` (`VS-Standard` k=5, ICML 2026), `sample_verify` (CoVe Yes/No filtering, Findings ACL 2024)
+**Run time is not measured yet.** The log prints seconds per question for every method; the notebook stops
+starting new question groups after `TIME_LIMIT_H` hours and can be resumed.
 
-Exact hyperparameters, primary citations, and fidelity notes: `docs/BASELINES.md`.
+**Benchmarks** (`data/*.jsonl`): Wikidata (50 dev / 100 test), QAMPARI (50 / 300), QUEST (100 / 300).
+
+**Methods** (26 methods; 47 result rows, because the 21 independent-draw methods are scored both as
+`union` = every distinct answer and `vote` = answers drawn at least twice, and the other 5 give one row):
+* `greedy` (one answer, N = 1) and temperature `temp_0.7`, `temp_1.0`, `temp_1.5`
+* each of Top-k, Top-p, Typical, Eta, Min-p, Top-n-sigma, EDT, DoLa **at both T = 1.0 and T = 1.5**
+  (`top_p_T1.0`, `top_p_T1.5`, ...), so that a truncation rule is not confounded with the temperature
+  it was published at
+* `wor_trie` (without replacement by prefix-trie masking), `exclusion` (name the answers to avoid),
+  `verbalized` (Verbalized Sampling, 5 answers per call), `multi_output` (10 answers per call, independent
+  calls), `list_exclusion` (10 new answers per round, given the list so far), `sample_verify`
+  (N draws, then a Yes/No check of every distinct answer)
+
+**Cost:** every row reports tokens evaluated (prompt + generated, summed over calls) and seconds per
+question; "matched N" is not the same cost for every method, so read the cost columns next to the scores.
+
+**RQ4 (headroom):** after sampling, the model judges, one at a time, gold answers that no draw produced and
+its own wrong draws; a high acceptance of the first group means it knows what it does not say.
 """),
-    code("""
-# ---- Experiment Configuration ----
-SPLIT = "dev"            # Run "dev" (200 questions) first for baseline analysis; set "test" (700 questions) when ready
-MODEL = "qwen3-4b"       # "qwen3-4b" | "qwen3-8b" | "olmo2-7b"
-BUDGET = 4000            # Total token budget (prompt + generated) per question
-METHODS = "all"          # Or comma-separated subset, e.g. "greedy,temp_1.0,top_p,min_p,top_nsigma,edt"
-GROUP_SIZE = 16          # Questions batched together per GPU worker
-TIME_LIMIT_H = 11.2      # Cleanly stop starting new groups before Kaggle's 12h cap
+    code(r"""
+# ---- Experiment configuration ----
+SPLIT = "dev"            # "dev" for baseline analysis; "test" only once the protocol is frozen
+MODEL = "qwen3-4b"       # "qwen3-4b" | "qwen3-8b" | "olmo2-7b"  (7-8B models are sharded over both GPUs, DoLa skipped)
+SAMPLES = 100            # single-answer draws per question (N)
+METHODS = "all"          # or a comma-separated subset, e.g. "greedy,temp_1.0,top_p_T1.0,min_p_T1.5"
+GROUP_SIZE = 16          # questions batched together per worker
+TIME_LIMIT_H = 11.2      # stop starting new groups before Kaggle's 12 h cap
+RUN_HEADROOM = True      # RQ4 judgments (cheap)
+REF = "temp_1.0/union"   # reference method for paired comparisons
 REPO = "https://github.com/manhdungcr7/acl_paper.git"
 BRANCH = "main"
 """),
-    code("""
+    code(r"""
 import glob, os, shutil, subprocess, sys, time
 START = time.time()
 os.environ["HF_HOME"] = "/tmp/hf"
@@ -73,30 +85,35 @@ if ver < (4, 51):
     print(f"Upgrading transformers ({transformers.__version__} -> >=4.51.0) for Qwen3 support...")
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "transformers>=4.51.0", "accelerate"], check=True)
 
-# Resume support: copy any previous shard files attached under /kaggle/input
+# Resume: copy earlier result files attached under /kaggle/input
 for f in glob.glob("/kaggle/input/**/results/*.jsonl", recursive=True):
     dst = os.path.join(RES, os.path.basename(f))
     if not os.path.exists(dst) or os.path.getsize(f) > os.path.getsize(dst):
         shutil.copy(f, dst)
-        print("Resumed shard from input:", dst)
+        print("Resumed from input:", dst)
 
-# Pre-download model weights once in the parent process so the 2 GPU workers don't race on HF cache
+# Download the weights once in this process so that the workers do not race on the cache
 from huggingface_hub import snapshot_download
 sys.path.insert(0, CODE)
 from setqa.llm import MODELS
+from setqa.methods import METHODS as ALL_METHODS
 hf_repo = MODELS.get(MODEL, MODEL)
 print("Pre-caching model snapshot:", hf_repo)
 snapshot_download(repo_id=hf_repo)
 
 import torch
 ngpu = torch.cuda.device_count()
-print(f"Ready: {ngpu} GPU(s) detected | transformers {transformers.__version__} | torch {torch.__version__}")
+print(f"Ready: {ngpu} GPU(s) | transformers {transformers.__version__} | torch {torch.__version__}")
 for i in range(ngpu):
     print(f"  GPU {i}: {torch.cuda.get_device_name(i)}")
 """),
-    code("""
-# ---- Launch 1 worker per GPU in parallel (each processes 1/ngpu of the split) ----
-n_workers = max(1, torch.cuda.device_count())
+    code(r"""
+# ---- Sampling: one worker per GPU (4B), or one worker over both GPUs (7-8B) ----
+LARGE = MODEL in ("qwen3-8b", "olmo2-7b")
+n_workers = 1 if LARGE else max(1, ngpu)
+methods_arg = METHODS
+if LARGE and METHODS == "all":
+    methods_arg = ",".join(m for m in ALL_METHODS if not m.startswith("dola"))   # DoLa hooks need one device
 deadline = START + TIME_LIMIT_H * 3600
 procs, log_files = [], []
 
@@ -105,190 +122,217 @@ for s in range(n_workers):
     log_path = os.path.join(RES, f"{SPLIT}_{MODEL}.shard{s}.log")
     lf = open(log_path, "a", encoding="utf-8")
     log_files.append((log_path, lf))
-    cmd = [
-        sys.executable, "-m", "setqa.run",
-        "--model", MODEL,
-        "--split", SPLIT,
-        "--methods", METHODS,
-        "--budget", str(BUDGET),
-        "--group", str(GROUP_SIZE),
-        "--out", out_path,
-        "--shard", str(s),
-        "--nshards", str(n_workers),
-        "--device", "cuda:0",
-        "--deadline", str(deadline),
-    ]
-    env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(s))
+    cmd = [sys.executable, "-m", "setqa.run", "--model", MODEL, "--split", SPLIT, "--methods", methods_arg,
+           "--samples", str(SAMPLES), "--group", str(GROUP_SIZE), "--out", out_path,
+           "--shard", str(s), "--nshards", str(n_workers),
+           "--device", "auto" if LARGE else "cuda:0", "--deadline", str(deadline)]
+    env = dict(os.environ) if LARGE else dict(os.environ, CUDA_VISIBLE_DEVICES=str(s))
     procs.append(subprocess.Popen(cmd, cwd=CODE, env=env, stdout=lf, stderr=subprocess.STDOUT))
 
-print(f"Launched {n_workers} parallel GPU worker(s) on split='{SPLIT}', budget={BUDGET}...")
+print(f"Launched {n_workers} worker(s): split={SPLIT}, N={SAMPLES}")
 while any(p.poll() is None for p in procs):
     time.sleep(60)
-    elapsed_m = (time.time() - START) / 60
     status = []
     for s, (lp, _) in enumerate(log_files):
         lines = open(lp, encoding="utf-8", errors="ignore").read().splitlines()
-        last = lines[-1] if lines else "loading model..."
-        status.append(f"GPU{s}: {last}")
-    print(f"[{elapsed_m:5.1f}m] " + "  ||  ".join(status), flush=True)
+        status.append(f"W{s}: {lines[-1] if lines else 'loading model...'}")
+    print(f"[{(time.time() - START) / 60:5.1f}m] " + "  ||  ".join(status), flush=True)
 
 for _, lf in log_files:
     lf.close()
-
 codes = [p.returncode for p in procs]
 print("Worker exit codes:", codes)
 for s, (lp, _) in enumerate(log_files):
-    print(f"\\n=== GPU {s} Log Tail ===")
-    print("\\n".join(open(lp, encoding="utf-8", errors="ignore").read().splitlines()[-15:]))
-assert all(c == 0 for c in codes), f"One or more workers failed: {codes}"
+    print(f"\n=== worker {s} log (tail) ===")
+    print("\n".join(open(lp, encoding="utf-8", errors="ignore").read().splitlines()[-18:]))
+assert all(c == 0 for c in codes), f"a worker failed: {codes}"
 """),
-    code("""
-# ---- Evaluate Precision, Recall, F1, Tail Recall & Export CSV + LaTeX Table ----
-import pandas as pd
-from setqa.evaluate import METHOD_ORDER, _method_sort_key, evaluate
-
+    code(r"""
+# ---- RQ4: does the model accept the correct answers it never drew? ----
+import json
+from setqa.headroom import summarize
+from setqa.run import safe_iter_jsonl
 shard_glob = os.path.join(RES, f"{SPLIT}_{MODEL}.shard*.jsonl")
-t = evaluate([shard_glob])
+if RUN_HEADROOM and time.time() < deadline:
+    hprocs = []
+    for s in range(n_workers):
+        cmd = [sys.executable, "-m", "setqa.headroom", "--model", MODEL, "--split", SPLIT,
+               "--results", shard_glob, "--source", "temp_1.0/union", "--cap", "30",
+               "--out", os.path.join(RES, f"{SPLIT}_{MODEL}_headroom.shard{s}.jsonl"),
+               "--shard", str(s), "--nshards", str(n_workers), "--device", "auto" if LARGE else "cuda:0"]
+        env = dict(os.environ) if LARGE else dict(os.environ, CUDA_VISIBLE_DEVICES=str(s))
+        hprocs.append(subprocess.Popen(cmd, cwd=CODE, env=env))
+    assert all(p.wait() == 0 for p in hprocs), "headroom worker failed"
+    rec = [r for f in glob.glob(os.path.join(RES, f"{SPLIT}_{MODEL}_headroom.shard*.jsonl")) for r in safe_iter_jsonl(f)]
+    hs = summarize(rec)
+    json.dump(hs, open(os.path.join(RES, f"{SPLIT}_{MODEL}_headroom_summary.json"), "w"), indent=1)
+    print(json.dumps(hs, indent=1))
+"""),
+    code(r"""
+# ---- Scores with 95% bootstrap intervals, cost, paired differences; CSV and LaTeX ----
+import pandas as pd
+from setqa.evaluate import (COLS, METHOD_ORDER, _method_sort_key, collect, evaluate, paired_delta)
 
+t = evaluate([shard_glob])
 rows = []
 for (m, d), r in t.items():
-    rows.append({
-        "dataset": d, "method": m,
-        "P": r["precision"], "R": r["recall"], "F1": r["f1"], "TailR": r["tail_recall"],
-        "#pred": r["n_pred"], "tokens": r["tokens"], "n": r["n_questions"],
-        **{f"R_tier{k}": r["recall_by_tier"][k] for k in range(1, 6)},
-    })
-
+    rows.append({"dataset": d, "method": m,
+                 "P": r["precision"], "R": r["recall"], "F1": r["f1"], "TailR": r["tail_recall"],
+                 "P_lo": r["ci"]["precision"][0], "P_hi": r["ci"]["precision"][1],
+                 "R_lo": r["ci"]["recall"][0], "R_hi": r["ci"]["recall"][1],
+                 "TailR_lo": r["ci"]["tail_recall"][0], "TailR_hi": r["ci"]["tail_recall"][1],
+                 "#uniq": r["n_pred"], "Top1%": r["top1_share"], "SampleAcc": r["sample_acc"],
+                 "tokens": r["tokens"], "sec/q": r["seconds"], "n": r["n_questions"],
+                 **{f"R_tier{k}": r["recall_by_tier"][k] for k in range(1, 6)}})
 df = pd.DataFrame(rows)
-df["_ord"] = df["method"].map(lambda m: _method_sort_key(m)[0])
-df = df.sort_values(["dataset", "_ord", "method"]).drop(columns="_ord")
-csv_path = os.path.join(RES, f"{SPLIT}_{MODEL}_table.csv")
-df.round(2).to_csv(csv_path, index=False)
-print("Saved full CSV table ->", csv_path)
+df["_o"] = df["method"].map(lambda m: _method_sort_key(m)[0])
+df = df.sort_values(["dataset", "_o", "method"]).drop(columns="_o")
+df.round(2).to_csv(os.path.join(RES, f"{SPLIT}_{MODEL}_table.csv"), index=False)
 
-pd.set_option("display.max_rows", 100)
-pd.set_option("display.width", 220)
-for d in ("quest", "qampari", "wikidata", "macro_avg"):
+pd.set_option("display.max_rows", 200); pd.set_option("display.width", 260)
+show = ["method", "P", "R", "F1", "TailR", "#uniq", "Top1%", "SampleAcc", "tokens", "sec/q", "n"]
+for d in ("wikidata", "qampari", "quest", "macro_avg", "all"):
     sub = df[df.dataset == d]
     if not sub.empty:
-        print(f"\\n==================== {d.upper()} ====================")
-        print(sub.drop(columns="dataset").round(1).to_string(index=False))
+        print(f"\n==================== {d.upper()} ====================")
+        print(sub[show].round(1).to_string(index=False))
 
-# Generate ready-to-paste LaTeX booktabs table across QUEST, QAMPARI, Wikidata, and Macro Avg
-methods_present = sorted({m for m, _ in t}, key=_method_sort_key)
-tex_lines = [
-    "% Auto-generated baseline table",
-    "\\\\begin{table*}[t]",
-    "\\\\centering\\\\small",
-    "\\\\setlength{\\\\tabcolsep}{4.2pt}",
-    "\\\\begin{tabular}{l cccc cccc cccc cccc}",
-    "\\\\toprule",
-    " & \\\\multicolumn{4}{c}{\\\\textbf{QUEST}} & \\\\multicolumn{4}{c}{\\\\textbf{QAMPARI}}"
-    " & \\\\multicolumn{4}{c}{\\\\textbf{Wikidata}} & \\\\multicolumn{4}{c}{\\\\textbf{Macro Avg}} \\\\\\\\",
-    "\\\\cmidrule(lr){2-5}\\\\cmidrule(lr){6-9}\\\\cmidrule(lr){10-13}\\\\cmidrule(lr){14-17}",
-    "\\\\textbf{Method} & P & R & F1 & TailR & P & R & F1 & TailR & P & R & F1 & TailR & P & R & F1 & TailR \\\\\\\\",
-    "\\\\midrule",
-]
-for m in methods_present:
-    cells = [m.replace("_", "\\\\_")]
-    for d in ("quest", "qampari", "wikidata", "macro_avg"):
+# paired differences to the reference, all questions pooled
+scores, _ = collect([shard_glob])
+prow = []
+if (REF, "all") in scores:
+    for m in sorted({m for m, _ in scores}, key=_method_sort_key):
+        if m == REF:
+            continue
+        row = {"method": m}
+        for c, nm in zip(COLS, ("dP", "dR", "dF1", "dTailR")):
+            dl, lo, hi, _n = paired_delta(scores, REF, m, "all", c)
+            row[nm] = f"{dl:+.1f} [{lo:+.1f},{hi:+.1f}]"
+        prow.append(row)
+    pdf = pd.DataFrame(prow)
+    pdf.to_csv(os.path.join(RES, f"{SPLIT}_{MODEL}_paired_vs_ref.csv"), index=False)
+    print(f"\n==== difference to {REF} (all questions, paired, 95% bootstrap interval) ====")
+    print(pdf.to_string(index=False))
+
+# LaTeX booktabs table (Wikidata, QAMPARI, QUEST, macro average)
+present = sorted({m for m, _ in t}, key=_method_sort_key)
+tex = ["% auto-generated", r"\begin{table*}[t]", r"\centering\small", r"\setlength{\tabcolsep}{3.8pt}",
+       r"\begin{tabular}{l cccc cccc cccc cccc}", r"\toprule",
+       r" & \multicolumn{4}{c}{\textbf{Wikidata}} & \multicolumn{4}{c}{\textbf{QAMPARI}}"
+       r" & \multicolumn{4}{c}{\textbf{QUEST}} & \multicolumn{4}{c}{\textbf{Macro Avg}} \\",
+       r"\cmidrule(lr){2-5}\cmidrule(lr){6-9}\cmidrule(lr){10-13}\cmidrule(lr){14-17}",
+       r"\textbf{Method} & P & R & F1 & TailR & P & R & F1 & TailR & P & R & F1 & TailR & P & R & F1 & TailR \\",
+       r"\midrule"]
+for m in present:
+    cells = [m.replace("_", r"\_")]
+    for d in ("wikidata", "qampari", "quest", "macro_avg"):
         r = t.get((m, d))
-        if r:
-            cells += [f"{r['precision']:.1f}", f"{r['recall']:.1f}", f"{r['f1']:.1f}", f"{r['tail_recall']:.1f}"]
-        else:
-            cells += ["--"] * 4
-    tex_lines.append(" & ".join(cells) + " \\\\\\\\")
-tex_lines += [
-    "\\\\bottomrule",
-    f"\\\\caption{{Closed-book results on \\\\texttt{{{SPLIT}}} with \\\\texttt{{{MODEL}}} ($B={BUDGET}$ tokens/question).}}",
-    "\\\\end{table*}",
-]
-tex_str = "\\n".join(tex_lines)
-tex_path = os.path.join(RES, f"{SPLIT}_{MODEL}_latex.tex")
-open(tex_path, "w", encoding="utf-8").write(tex_str)
-print("\\nSaved LaTeX table ->", tex_path)
+        cells += ([f"{r['precision']:.1f}", f"{r['recall']:.1f}", f"{r['f1']:.1f}", f"{r['tail_recall']:.1f}"]
+                  if r else ["--"] * 4)
+    tex.append(" & ".join(cells) + r" \\")
+tex += [r"\bottomrule", rf"\caption{{{MODEL}, {SPLIT}, $N={SAMPLES}$ draws per question.}}", r"\end{table*}"]
+open(os.path.join(RES, f"{SPLIT}_{MODEL}_latex.tex"), "w", encoding="utf-8").write("\n".join(tex))
+print("saved table, paired differences and LaTeX to", RES)
 """),
-    code("""
-# ---- Diagnostic Plots: (1) Recall across 5 Popularity Tiers & (2) Precision vs Tail Recall Frontier ----
+    code(r"""
+# ---- Figures: recall by popularity tier, precision vs tail recall, valid vs invalid over n ----
 import matplotlib.pyplot as plt
+import numpy as np
+from setqa.data import Matcher, dedup, load
 
-highlight = [
-    "greedy", "temp_1.0/union", "temp_1.0/vote", "top_p/union",
-    "min_p/union", "top_nsigma/union", "edt/union",
-    "wor_trie", "dola/union", "exclusion", "sample_verify",
-]
+highlight = ["greedy", "temp_1.0/union", "temp_1.0/vote", "temp_1.5/union", "top_p_T1.0/union",
+             "top_p_T1.5/union", "min_p_T1.5/union", "top_nsigma_T1.5/union", "edt_T1.0/union",
+             "dola_T1.0/union", "wor_trie", "exclusion", "multi_output/union", "list_exclusion", "sample_verify"]
 
-fig, axes = plt.subplots(1, 4, figsize=(18, 4.2), sharey=False)
-for ax, d, title in zip(
-    axes,
-    ("quest", "qampari", "wikidata", "macro_avg"),
-    ("QUEST", "QAMPARI", "Wikidata", "Macro Average"),
-):
+fig, axes = plt.subplots(1, 4, figsize=(18, 4.3))
+for ax, d, title in zip(axes, ("wikidata", "qampari", "quest", "macro_avg"),
+                        ("Wikidata", "QAMPARI", "QUEST", "Macro average")):
     sub = df[(df.dataset == d) & (df.method.isin(highlight))].set_index("method")
-    if sub.empty:
-        continue
     for m in [x for x in highlight if x in sub.index]:
-        vals = [sub.loc[m, f"R_tier{k}"] for k in range(1, 6)]
-        ls = "--" if m.endswith("/vote") or m in ("greedy", "sample_verify") else "-"
-        ax.plot(range(1, 6), vals, marker="o", markersize=4, linestyle=ls, label=m)
-    ax.set_title(title, fontsize=11, fontweight="bold")
-    ax.set_xticks(range(1, 6))
-    ax.set_xticklabels(["T1\\n(Head)", "T2", "T3", "T4", "T5\\n(Tail)"], fontsize=8)
-    ax.set_xlabel("Popularity Tier")
-    ax.grid(alpha=0.25)
-axes[0].set_ylabel("Recall (%)")
-axes[-1].legend(bbox_to_anchor=(1.02, 1), loc="upper left", fontsize=8)
+        ax.plot(range(1, 6), [sub.loc[m, f"R_tier{k}"] for k in range(1, 6)], marker="o", markersize=4,
+                linestyle="--" if m.endswith("/vote") or m in ("greedy", "sample_verify") else "-", label=m)
+    ax.set_title(title, fontweight="bold")
+    ax.set_xticks(range(1, 6)); ax.set_xticklabels(["T1\n(head)", "T2", "T3", "T4", "T5\n(tail)"], fontsize=8)
+    ax.set_xlabel("popularity tier"); ax.grid(alpha=0.25)
+axes[0].set_ylabel("Recall (%)"); axes[-1].legend(bbox_to_anchor=(1.02, 1), loc="upper left", fontsize=7)
 plt.tight_layout()
-tier_fig = os.path.join(RES, f"{SPLIT}_{MODEL}_tiers.png")
-plt.savefig(tier_fig, dpi=200, bbox_inches="tight")
-plt.savefig(os.path.join(RES, f"{SPLIT}_{MODEL}_tiers.pdf"), bbox_inches="tight")
-plt.show()
-print("Saved tier figure ->", tier_fig)
+plt.savefig(os.path.join(RES, f"{SPLIT}_{MODEL}_tiers.png"), dpi=200, bbox_inches="tight")
+plt.savefig(os.path.join(RES, f"{SPLIT}_{MODEL}_tiers.pdf"), bbox_inches="tight"); plt.show()
 
-# Plot 2: Precision vs. Tail Recall Pareto Scatter (Macro Average)
 mac = df[df.dataset == "macro_avg"]
 if not mac.empty:
-    fig2, ax2 = plt.subplots(figsize=(7.5, 5.2))
+    fig2, ax2 = plt.subplots(figsize=(8.2, 5.6))
     for _, row in mac.iterrows():
-        m = row["method"]
-        color = "#d62728" if m.endswith("/vote") or m == "sample_verify" else (
-            "#2ca02c" if m in ("wor_trie", "exclusion", "greedy") else "#1f77b4"
-        )
-        ax2.scatter(row["TailR"], row["P"], s=55, color=color, alpha=0.85)
-        ax2.annotate(m, (row["TailR"], row["P"]), xytext=(4, 3), textcoords="offset points", fontsize=7.5)
-    ax2.set_xlabel("Tail Recall (%)  [Bottom 20% Least Popular Entities]", fontsize=10)
-    ax2.set_ylabel("Factual Precision (%)", fontsize=10)
-    ax2.set_title(f"Precision vs. Long-Tail Recall Trade-off ({MODEL}, {SPLIT}, B={BUDGET})", fontsize=11)
-    ax2.grid(alpha=0.3)
+        m = row["method"]; base = m.split("/")[0]
+        hot = ("1.5" in base)
+        col = "#d62728" if m.endswith("/vote") else ("#2ca02c" if base in ("wor_trie", "exclusion", "list_exclusion",
+              "verbalized", "multi_output", "sample_verify", "greedy") else "#1f77b4")
+        ax2.scatter(row["TailR"], row["P"], s=55, color=col, marker="s" if hot else "o", alpha=0.85)
+        ax2.annotate(m, (row["TailR"], row["P"]), xytext=(4, 3), textcoords="offset points", fontsize=6.5)
+    ax2.set_xlabel("Tail Recall (%)"); ax2.set_ylabel("Precision (%)")
+    ax2.set_title(f"Precision vs tail recall ({MODEL}, {SPLIT}, N={SAMPLES}; squares: T = 1.5)")
+    ax2.grid(alpha=0.3); plt.tight_layout()
+    plt.savefig(os.path.join(RES, f"{SPLIT}_{MODEL}_tradeoff.png"), dpi=200, bbox_inches="tight")
+    plt.savefig(os.path.join(RES, f"{SPLIT}_{MODEL}_tradeoff.pdf"), bbox_inches="tight"); plt.show()
+
+# distinct valid / invalid answers as the number of draws n grows
+items_by_id = {it["qid"]: it for it in load(split=SPLIT)}
+matchers = {q: Matcher(it["answers"]) for q, it in items_by_id.items()}
+curve_methods = ["temp_1.0/union", "temp_1.5/union", "top_p_T1.0/union", "min_p_T1.5/union",
+                 "top_nsigma_T1.5/union", "edt_T1.0/union", "dola_T1.0/union", "wor_trie"]
+steps = [k for k in (1, 2, 5, 10, 20, 30, 50, 75, 100) if k <= SAMPLES]
+raw = {}
+for f in sorted(glob.glob(shard_glob)):
+    for r in safe_iter_jsonl(f):
+        if r["method"] in curve_methods and r["qid"] in items_by_id:
+            raw[(r["qid"], r["method"])] = r["answers"]
+if raw:
+    fig3, (ax_v, ax_i) = plt.subplots(1, 2, figsize=(13, 4.6))
+    for m in curve_methods:
+        qs = [q for q in items_by_id if (q, m) in raw]
+        if not qs:
+            continue
+        vc, ic = [], []
+        for k in steps:
+            v_, i_ = [], []
+            for q in qs:
+                u = dedup(raw[(q, m)][:k], matchers[q])
+                h = sum(1 for _, g in u if g is not None)
+                v_.append(h); i_.append(len(u) - h)
+            vc.append(np.mean(v_)); ic.append(np.mean(i_))
+        ax_v.plot(steps, vc, marker="o", markersize=4, label=m); ax_i.plot(steps, ic, marker="s", markersize=4, label=m)
+    ax_v.set_title("Distinct VALID answers vs n", fontweight="bold"); ax_i.set_title("Distinct INVALID answers vs n", fontweight="bold")
+    for ax in (ax_v, ax_i):
+        ax.set_xlabel("draws n"); ax.grid(alpha=0.25)
+    ax_v.set_ylabel("mean per question"); ax_i.legend(bbox_to_anchor=(1.02, 1), loc="upper left", fontsize=7)
     plt.tight_layout()
-    pareto_fig = os.path.join(RES, f"{SPLIT}_{MODEL}_tradeoff.png")
-    plt.savefig(pareto_fig, dpi=200, bbox_inches="tight")
-    plt.savefig(os.path.join(RES, f"{SPLIT}_{MODEL}_tradeoff.pdf"), bbox_inches="tight")
-    plt.show()
-    print("Saved tradeoff figure ->", pareto_fig)
+    plt.savefig(os.path.join(RES, f"{SPLIT}_{MODEL}_scaling_n.png"), dpi=200, bbox_inches="tight")
+    plt.savefig(os.path.join(RES, f"{SPLIT}_{MODEL}_scaling_n.pdf"), bbox_inches="tight"); plt.show()
+"""),
+    code(r"""
+# ---- Open-world audit sample: answers marked wrong that people should check ----
+# the reference, the method with the highest recall and the method with the highest F1 (all questions)
+al = df[(df.dataset == "all") & (df.method != "greedy")]
+audit = [REF] + [m for m in (al.sort_values("R").iloc[-1]["method"], al.sort_values("F1").iloc[-1]["method"]) if m != REF]
+audit = list(dict.fromkeys(audit))
+print("auditing:", audit)
+subprocess.run([sys.executable, "-m", "setqa.audit", "--results", shard_glob, "--methods", ",".join(audit),
+                "--n", "100", "--out", os.path.join(RES, "audit")], cwd=CODE, check=True)
 """),
 ]
 
 
 def main():
-    nb = {
-        "cells": CELLS,
-        "metadata": {
-            "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
-            "language_info": {"name": "python"},
-        },
-        "nbformat": 4,
-        "nbformat_minor": 5,
-    }
+    nb = {"cells": CELLS,
+          "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+                       "language_info": {"name": "python"}},
+          "nbformat": 4, "nbformat_minor": 5}
     nb_dir = os.path.join(ROOT, "notebooks")
     os.makedirs(nb_dir, exist_ok=True)
-    old_p = os.path.join(nb_dir, "01_baselines.ipynb")
-    if os.path.exists(old_p):
-        os.remove(old_p)
-    p = os.path.join(nb_dir, "01_sampling_baselines.ipynb")
-    with open(p, "w", encoding="utf-8") as f:
+    path = os.path.join(nb_dir, "01_sampling_baselines.ipynb")
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(nb, f, indent=1, ensure_ascii=False)
-    print("wrote", p)
+    print("wrote", path)
 
 
 if __name__ == "__main__":
